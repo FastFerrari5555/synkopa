@@ -5,9 +5,7 @@
 //!  isPlatformTypeSupported(HWND)       will it embed in our window? (HWND / NSView / X11)
 //!  getSize()                           the size to open the window at
 //!  --- open the window, hidden (mapped on X11) ---
-//!  setContentScaleFactor(dpi / 96)     Windows only: macOS and X11 plugins read the OS scale
-//!                                      themselves (Retina / `Xft.dpi`), so sending it there
-//!                                      double-applies the scale and the view overflows its window
+//!  setContentScaleFactor(dpi / 96)     only now is the monitor's DPI known
 //!  setFrame(host frame)                BEFORE attached, or the editor cannot resize itself;
 //!                                      on Linux the frame is also the editor's IRunLoop
 //!  attached(handle, platform type)     the plugin creates its child window
@@ -71,6 +69,23 @@ pub(crate) fn size_to_rect(size: WindowSize) -> ViewRect {
     }
 }
 
+/// What the plugin accepts nearest to `requested`: `checkSizeConstraint` edits
+/// the rect in place — it both caps oversize requests and pulls stale `getSize`
+/// values up to the size the plugin actually renders at.
+fn constrain(view: &ComPtr<IPlugView>, requested: WindowSize) -> WindowSize {
+    let mut rect = size_to_rect(requested);
+    // SAFETY: live view, live in/out rect.
+    if unsafe { view.checkSizeConstraint(&mut rect) } != kResultTrue {
+        return requested;
+    }
+    let constrained = rect_to_size(&rect);
+    if constrained.width == 0 || constrained.height == 0 {
+        requested
+    } else {
+        constrained
+    }
+}
+
 /// An open editor: the plugin's view plus the window it lives in.
 ///
 /// Field order is the teardown order: the view (which holds a pointer to the
@@ -105,12 +120,12 @@ impl EditorSession {
             return Err(Vst3Error::UnsupportedEditorApi { api: PLATFORM_TYPE.1 });
         }
         requests.clear();
-        // SAFETY: live view, live out-parameter.
+        // SAFETY: live view, live out-parameters.
         let (initial, can_resize) = unsafe {
             let mut rect: ViewRect = std::mem::zeroed();
             let size = if view.getSize(&mut rect) == kResultOk { rect_to_size(&rect) } else { FALLBACK_SIZE };
             let size = if size.width == 0 || size.height == 0 { FALLBACK_SIZE } else { size };
-            (size, view.canResize() == kResultTrue)
+            (constrain(&view, size), view.canResize() == kResultTrue)
         };
         let window = windows.open_window(&WindowOptions::labelled(label, initial).resizable(can_resize))?;
         let mut session = Self {
@@ -135,10 +150,9 @@ impl EditorSession {
         // SAFETY: live view; every pointer is to a live local or to the frame
         // this session owns (dropped after the view). The VST3 attach order.
         unsafe {
-            // Windows only — plugins elsewhere read the OS scale themselves
-            // (see PLATFORM_TYPE), so a host-sent factor would double-apply it.
-            if cfg!(windows) && (self.scale - 1.0).abs() > f32::EPSILON {
+            if (self.scale - 1.0).abs() > f32::EPSILON {
                 if let Some(scaling) = view.cast::<IPlugViewContentScaleSupport>() {
+                    // A plugin that reads the OS scale itself may refuse.
                     let _ = scaling.setContentScaleFactor(self.scale);
                 }
             }
@@ -162,6 +176,9 @@ impl EditorSession {
                 }
             }
         }
+        // `getSize` can be stale next to the scale the plugin actually renders
+        // at; `checkSizeConstraint` clamps it up to the real minimum.
+        self.size = self.constrain(self.size);
         self.window.set_client_size(self.size.clamped())?;
         self.window.show()?;
         if let Ok(false) = self.window.has_child_window() {
@@ -227,20 +244,7 @@ impl EditorSession {
 
     /// What the plugin accepts nearest to `requested`.
     fn constrain(&self, requested: WindowSize) -> WindowSize {
-        let Some(view) = self.view.as_ref() else {
-            return requested;
-        };
-        let mut rect = size_to_rect(requested);
-        // SAFETY: live view, live in/out rect.
-        if unsafe { view.checkSizeConstraint(&mut rect) } != kResultTrue {
-            return requested;
-        }
-        let constrained = rect_to_size(&rect);
-        if constrained.width == 0 || constrained.height == 0 {
-            requested
-        } else {
-            constrained
-        }
+        self.view.as_ref().map_or(requested, |view| constrain(view, requested))
     }
 
     fn tell_view_its_size(&self, size: WindowSize) {
@@ -257,11 +261,9 @@ impl EditorSession {
             return;
         }
         self.scale = scale;
-        if cfg!(windows) {
-            if let Some(scaling) = self.view.as_ref().and_then(|view| view.cast::<IPlugViewContentScaleSupport>()) {
-                // SAFETY: live interface, scalar argument.
-                let _ = unsafe { scaling.setContentScaleFactor(scale) };
-            }
+        if let Some(scaling) = self.view.as_ref().and_then(|view| view.cast::<IPlugViewContentScaleSupport>()) {
+            // SAFETY: live interface, scalar argument.
+            let _ = unsafe { scaling.setContentScaleFactor(scale) };
         }
     }
 
