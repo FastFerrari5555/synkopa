@@ -633,7 +633,24 @@ or `wave_lv2::instantiate`. A plugin that does not load (not installed, refused)
   plugin is checked again. A plugin that refused to load in the check, or a build without a
   worker, loads as before. This catches crashes on creation, processing, state and teardown
   (Calf Vinyl on Ubuntu 24.04 crashes there, in lilv's `lv2bench` too); it is not a sandbox: a
-  crash later (in its editor, at one parameter value) still closes Synkopa.
+  crash later (in its editor, at one parameter value) still closes Synkopa — unless process
+  isolation is on, below.
+* **Process isolation** (prototype, Linux; `SYNKOPA_PLUGIN_ISO=1`). Live hosted plugins —
+  effects and Channel Rack instruments — can each run in a child process (`crates/plugin-iso`),
+  so a plugin that crashes or hangs takes down only its worker. The app re-invokes itself as
+  the worker (`WAVE_PLUGIN_WORKER`, like the scan worker); the parent shares one `memfd`
+  region holding a fixed-size request/response slot and three SPSC rings (audio-thread ops,
+  control ops, control responses). On the audio thread `RemoteProcessor`/`RemoteInstrument`
+  write the slot and spin on `done_seq` for at most 80% of the block period — a late or dead
+  worker yields silence and bumps a counter, never a stalled thread; params, state and the
+  editor ride the control ring through `RemoteHandle` (the plugin's own window opens as a
+  floating window the worker owns, on the worker's own event loop). A supervisor thread
+  watches the worker's heartbeat and `try_wait`, checkpoints the plugin state every 30 s,
+  and respawns a dead worker with the last snapshot (up to five tries). Deaths, late blocks
+  and respawns reach the telemetry frame (`isoLate`/`isoDied`/`isoRestarts`/`isoId`) and a
+  death raises a notice. Limits: not a security sandbox (same user, shared memory only);
+  `swap_data` and `wet_tap` do not cross the boundary; `live=false` renders stay in-process;
+  max block is `MAX_BLOCK`.
 
 ### Plugin windows
 
