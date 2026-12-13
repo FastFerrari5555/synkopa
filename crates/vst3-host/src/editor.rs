@@ -5,7 +5,9 @@
 //!  isPlatformTypeSupported(HWND)       will it embed in our window? (HWND / NSView / X11)
 //!  getSize()                           the size to open the window at
 //!  --- open the window, hidden (mapped on X11) ---
-//!  setContentScaleFactor(dpi / 96)     only now is the monitor's DPI known
+//!  setContentScaleFactor(dpi / 96)     Windows only: macOS and X11 plugins read the OS scale
+//!                                      themselves (Retina / `Xft.dpi`), so sending it there
+//!                                      double-applies the scale and the view overflows its window
 //!  setFrame(host frame)                BEFORE attached, or the editor cannot resize itself;
 //!                                      on Linux the frame is also the editor's IRunLoop
 //!  attached(handle, platform type)     the plugin creates its child window
@@ -133,9 +135,10 @@ impl EditorSession {
         // SAFETY: live view; every pointer is to a live local or to the frame
         // this session owns (dropped after the view). The VST3 attach order.
         unsafe {
-            if (self.scale - 1.0).abs() > f32::EPSILON {
+            // Windows only — plugins elsewhere read the OS scale themselves
+            // (see PLATFORM_TYPE), so a host-sent factor would double-apply it.
+            if cfg!(windows) && (self.scale - 1.0).abs() > f32::EPSILON {
                 if let Some(scaling) = view.cast::<IPlugViewContentScaleSupport>() {
-                    // A plugin that reads the OS scale itself may refuse.
                     let _ = scaling.setContentScaleFactor(self.scale);
                 }
             }
@@ -254,9 +257,11 @@ impl EditorSession {
             return;
         }
         self.scale = scale;
-        if let Some(scaling) = self.view.as_ref().and_then(|view| view.cast::<IPlugViewContentScaleSupport>()) {
-            // SAFETY: live interface, scalar argument.
-            let _ = unsafe { scaling.setContentScaleFactor(scale) };
+        if cfg!(windows) {
+            if let Some(scaling) = self.view.as_ref().and_then(|view| view.cast::<IPlugViewContentScaleSupport>()) {
+                // SAFETY: live interface, scalar argument.
+                let _ = unsafe { scaling.setContentScaleFactor(scale) };
+            }
         }
     }
 
