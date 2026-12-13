@@ -9,6 +9,9 @@ fn main() -> std::process::ExitCode {
     }
     // a VST3 / CLAP scan worker (the app re-invokes itself to read unknown plugins safely)
     wave_plugin_scan::run_worker_if_requested(&[wave_vst3::worker_handler(), wave_clap::worker_handler()]);
+    // a process-isolated plugin worker (SYNKOPA_PLUGIN_ISO=1): the app re-invokes
+    // itself to run one hosted plugin where a crash cannot take the session down
+    wave_plugin_iso::run_worker_if_requested();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // `Synkopa --cli …` is the `wave` command (see cli_shim): same binary, no window.
     if args.first().map(String::as_str) == Some("--cli") {

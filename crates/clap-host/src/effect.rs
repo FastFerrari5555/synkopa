@@ -11,7 +11,7 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use parking_lot::Mutex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use wave_engine::{InstEvent, InstMsg, Instrument, ProcessCtx, Processor};
 use wave_plugin_windows::event_loop::{self, SourceKey};
 use wave_plugin_windows::{Label, Service};
@@ -43,7 +43,7 @@ const EVENT_CAPACITY: usize = 2048;
 const MAX_PORTS: usize = 64;
 
 /// One parameter of a hosted CLAP plugin, matching Synkopa's `plugin_params` shape.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParamInfo {
     pub id: u32,

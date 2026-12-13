@@ -3,7 +3,7 @@
 //!
 //! Pure functions of the port's metadata, so they are tested on every platform.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// What the plugin's Turtle says about one control input port (ranges already scaled by
 /// the sample rate for `lv2:sampleRate` ports).
@@ -193,7 +193,7 @@ pub fn unit_symbol(uri: &str) -> &'static str {
 }
 
 /// A scale point of an enumeration parameter, for a picker.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParamOption {
     /// Normalized 0..1 value that selects it.
@@ -204,7 +204,7 @@ pub struct ParamOption {
 /// One parameter of a hosted LV2 plugin, as `plugin_params` reports it. `value` and
 /// `def` are normalized 0..1 (what automation and `set_param` take); `real`, `min` and
 /// `max` are the port's own values, `display` the value with its unit.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParamInfo {
     /// The control port's index.

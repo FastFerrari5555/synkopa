@@ -44,6 +44,7 @@ wave-clap = { path = "../crates/clap-host" }
 wave-lv2 = { path = "../crates/lv2-host" }
 wave-plugin-windows = { path = "../crates/plugin-windows" }
 wave-plugin-scan.workspace = true
+wave-plugin-iso.workspace = true
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-updater = "2"

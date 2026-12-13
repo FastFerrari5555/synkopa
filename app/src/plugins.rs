@@ -15,12 +15,15 @@ use serde::{Deserialize, Serialize};
 use tauri::Manager;
 use wave_engine::{Id, Instrument, PluginFactory, PluginRef, Processor};
 
-/// A live hosted effect's non-real-time side.
+/// A live hosted effect's non-real-time side. `Remote` is the
+/// process-isolated instance (`SYNKOPA_PLUGIN_ISO=1`): the plugin runs in a
+/// worker process and every call is a control-ring round-trip.
 #[derive(Clone)]
 enum Handle {
     Vst3(wave_vst3::Vst3Handle),
     Clap(wave_clap::ClapHandle),
     Lv2(wave_lv2::Lv2Handle),
+    Remote(wave_plugin_iso::RemoteHandle),
 }
 
 impl Handle {
@@ -29,6 +32,8 @@ impl Handle {
             Handle::Vst3(h) => h.params().into_iter().map(ParamInfo::Vst3).collect(),
             Handle::Clap(h) => h.params().into_iter().map(ParamInfo::Clap).collect(),
             Handle::Lv2(h) => h.params().into_iter().map(ParamInfo::Lv2).collect(),
+            // the worker answers with the format's own ParamInfo JSON array
+            Handle::Remote(h) => remote_params(h).unwrap_or_default(),
         }
     }
     fn set_param(&self, id: u32, v: f64) -> Result<(), String> {
@@ -36,6 +41,7 @@ impl Handle {
             Handle::Vst3(h) => h.set_param(id, v).map_err(|e| e.to_string()),
             Handle::Clap(h) => h.set_param(id, v).map_err(|e| e.to_string()),
             Handle::Lv2(h) => h.set_param(id, v),
+            Handle::Remote(h) => h.set_param(id, v),
         }
     }
     fn state(&self) -> Result<Vec<u8>, String> {
@@ -43,6 +49,7 @@ impl Handle {
             Handle::Vst3(h) => h.get_state().map_err(|e| e.to_string()),
             Handle::Clap(h) => h.get_state().map_err(|e| e.to_string()),
             Handle::Lv2(h) => h.get_state(),
+            Handle::Remote(h) => h.get_state(),
         }
     }
     fn latency(&self) -> usize {
@@ -50,8 +57,32 @@ impl Handle {
             Handle::Vst3(h) => h.latency(),
             Handle::Clap(h) => h.latency(),
             Handle::Lv2(h) => h.latency(),
+            Handle::Remote(h) => h.latency().unwrap_or(0),
         }
     }
+}
+
+/// Deserialize a remote handle's `params` payload into the stored format's
+/// `ParamInfo` type; a dead worker or an unknown shape degrades to an empty
+/// list, matching how an unreadable in-process handle surfaces no parameters.
+fn remote_params(h: &wave_plugin_iso::RemoteHandle) -> Result<Vec<ParamInfo>, String> {
+    let json = h.params_json()?;
+    Ok(match h.format() {
+        wave_plugin_iso::proto::Format::Vst3 => serde_json::from_slice::<Vec<wave_vst3::ParamInfo>>(&json)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(ParamInfo::Vst3)
+            .collect(),
+        wave_plugin_iso::proto::Format::Clap => serde_json::from_slice::<Vec<wave_clap::ParamInfo>>(&json)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(ParamInfo::Clap)
+            .collect(),
+        wave_plugin_iso::proto::Format::Lv2 => {
+            serde_json::from_slice::<Vec<wave_lv2::ParamInfo>>(&json).map_err(|e| e.to_string())?.into_iter().map(ParamInfo::Lv2).collect()
+        }
+        _ => Vec::new(),
+    })
 }
 
 /// One parameter of a hosted plugin as `plugin_params` reports it: `{id, name, value,
@@ -167,6 +198,9 @@ pub struct Plugins {
     /// Where the live marker file is (`None`: nowhere â€” a machine without Synkopa's data
     /// folder, and every test).
     marker: Option<std::path::PathBuf>,
+    /// Per-instance counters of process-isolated plugins (dead workers stay
+    /// counted after `release`, so crashes survive a project edit).
+    iso_counters: Mutex<Vec<Arc<wave_plugin_iso::IsoCounters>>>,
 }
 
 /// A plugin to ask the user about: it was loaded when Synkopa last died without exiting.
@@ -202,6 +236,16 @@ impl PluginFactory for Factory {
     fn create(&self, fx_id: Id, p: &PluginRef, sr: f32, max_block: usize, live: bool) -> Result<Box<dyn Processor>, String> {
         let state = p.state.as_deref().and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok());
         let path = self.0.safe(fx_id, p, false).map_err(|e| format!("{}: {e}", p.name))?;
+        // Process isolation: a live instance runs in a child process so a crash
+        // or hang takes down only the worker. Offline renders stay in-process.
+        if live && wave_plugin_iso::enabled() {
+            let (proc, handle) = wave_plugin_iso::spawn_effect(fx_id, p, &path, state.as_deref(), sr, max_block)
+                .map_err(|e| format!("{} (isolated): {e}", p.name))?;
+            self.0.iso_counters.lock().push(handle.counters());
+            self.0.handles.lock().insert(fx_id, Handle::Remote(handle));
+            self.0.live_loaded(fx_id, p);
+            return Ok(Box::new(proc));
+        }
         let (proc, handle) = match p.format.as_str() {
             PluginRef::LV2 => {
                 let (proc, h) =
@@ -228,6 +272,15 @@ impl PluginFactory for Factory {
     }
     fn create_instrument(&self, chan_id: Id, p: &PluginRef, sr: f32, max_block: usize, live: bool) -> Result<Box<dyn Instrument>, String> {
         let state = p.state.as_deref().and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok());
+        if live && wave_plugin_iso::enabled() {
+            let path = self.0.safe(chan_id, p, true).map_err(|e| format!("{}: {e}", p.name))?;
+            let (inst, handle) = wave_plugin_iso::spawn_instrument(chan_id, p, &path, state.as_deref(), sr, max_block, false)
+                .map_err(|e| format!("{} (isolated): {e}", p.name))?;
+            self.0.iso_counters.lock().push(handle.counters());
+            self.0.handles.lock().insert(chan_id, Handle::Remote(handle));
+            self.0.live_loaded(chan_id, p);
+            return Ok(Box::new(inst));
+        }
         let (inst, handle) = match p.format.as_str() {
             PluginRef::VST3 => {
                 let path = self.0.safe(chan_id, p, true).map_err(|e| format!("{}: {e}", p.name))?;
@@ -291,6 +344,11 @@ impl PluginFactory for Factory {
         let h = self.0.handles.lock().get(&fx_id).cloned()?;
         Some(h.latency())
     }
+    fn iso_stats(&self) -> wave_engine::IsoStats {
+        let list = self.0.iso_counters.lock().clone();
+        let t = wave_plugin_iso::total_stats(&list);
+        wave_engine::IsoStats { late: t.late, died: t.died, restarts: t.restarts, last_id: t.last_id }
+    }
 }
 
 impl Plugins {
@@ -328,6 +386,7 @@ impl Plugins {
             crash_suspects: Mutex::new(crash_suspects),
             marker,
             safety: Arc::new(safety),
+            iso_counters: Mutex::new(Vec::new()),
         }
     }
 
@@ -598,6 +657,7 @@ impl Plugins {
             Handle::Vst3(h) => h.is_editor_open(),
             Handle::Clap(h) => h.is_editor_open(),
             Handle::Lv2(h) => h.is_editor_open(),
+            Handle::Remote(h) => h.is_editor_open().unwrap_or(false),
         })
     }
 
@@ -619,10 +679,22 @@ impl Plugins {
                 Handle::Vst3(h) => h.has_editor(),
                 Handle::Clap(h) => h.has_editor(),
                 Handle::Lv2(h) => h.has_editor(),
+                Handle::Remote(h) => h.has_editor().unwrap_or(false),
             };
             if !has {
                 return Err(NO_EDITOR.into());
             }
+        }
+        // A remote plugin's editor is a floating window its worker process owns:
+        // the app's own window service and main-thread hop do not apply.
+        if let Handle::Remote(r) = &h {
+            return if open {
+                r.open_editor(&label.title, &label.subtitle, label.tag)?;
+                let _ = r.set_editor_pinned(pinned);
+                Ok(())
+            } else {
+                r.close_editor()
+            };
         }
         let (tx, rx) = std::sync::mpsc::channel();
         let a = app.clone();
@@ -634,6 +706,7 @@ impl Plugins {
                     Handle::Vst3(h) => h.is_editor_open(),
                     Handle::Clap(h) => h.is_editor_open(),
                     Handle::Lv2(h) => h.is_editor_open(),
+                    Handle::Remote(_) => false,
                 };
             if opening {
                 wave_plugin_windows::set_keys_to_plugin(fx, keys_to_plugin);
@@ -645,6 +718,7 @@ impl Plugins {
                 (Handle::Clap(h), false) => h.close_editor().map_err(clap_editor_error),
                 (Handle::Lv2(h), true) => h.open_editor(&w, &label),
                 (Handle::Lv2(h), false) => h.close_editor(),
+                (Handle::Remote(_), _) => unreachable!("remote handles return above"),
             };
             if opening && r.is_err() {
                 wave_plugin_windows::set_keys_to_plugin(fx, false);
@@ -656,6 +730,7 @@ impl Plugins {
                     }
                     Handle::Clap(h) => h.set_editor_pinned(pinned),
                     Handle::Lv2(h) => h.set_editor_pinned(pinned),
+                    Handle::Remote(_) => {}
                 }
             }
             let _ = tx.send(r);
