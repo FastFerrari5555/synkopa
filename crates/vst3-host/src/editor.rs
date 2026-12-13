@@ -149,11 +149,12 @@ impl EditorSession {
         self.scale = scale_for_dpi(self.window.dpi().unwrap_or(REFERENCE_DPI));
         // SAFETY: live view; every pointer is to a live local or to the frame
         // this session owns (dropped after the view). The VST3 attach order.
+        let mut accepts_scale = false;
         unsafe {
             if (self.scale - 1.0).abs() > f32::EPSILON {
                 if let Some(scaling) = view.cast::<IPlugViewContentScaleSupport>() {
                     // A plugin that reads the OS scale itself may refuse.
-                    let _ = scaling.setContentScaleFactor(self.scale);
+                    accepts_scale = scaling.setContentScaleFactor(self.scale) == kResultOk;
                 }
             }
             if let Some(frame) = self.frame.as_com_ref::<IPlugFrame>() {
@@ -176,10 +177,20 @@ impl EditorSession {
                 }
             }
         }
-        // `getSize` can be stale next to the scale the plugin actually renders
-        // at; `checkSizeConstraint` clamps it up to the real minimum.
-        self.size = self.constrain(self.size);
+        // `getSize` in device pixels. A plugin that accepted the scale factor
+        // reports logical units, so multiply; a plugin whose own constraint
+        // floor exceeds its reported size renders bigger than it claims (it
+        // scales itself, e.g. off `Xft.dpi`) — same remedy.
+        let constrained = self.constrain(self.size);
+        self.size = if accepts_scale || constrained.width > self.size.width || constrained.height > self.size.height {
+            let device = self.device_size(self.size);
+            WindowSize::new(device.width.max(constrained.width), device.height.max(constrained.height))
+        } else {
+            constrained
+        };
         self.window.set_client_size(self.size.clamped())?;
+        // The open/attach echoes still queued would look like user resizes.
+        let _ = self.window.drain_events();
         self.window.show()?;
         if let Ok(false) = self.window.has_child_window() {
             log::warn!("'{}': the VST3 editor reported a successful attach but embedded no window", self.window.id());
@@ -240,6 +251,11 @@ impl EditorSession {
         if agreed != requested {
             let _ = self.window.set_client_size(agreed.clamped());
         }
+    }
+
+    /// `size` in the window's device pixels at the editor's scale.
+    fn device_size(&self, size: WindowSize) -> WindowSize {
+        WindowSize::new((size.width as f32 * self.scale).round() as u32, (size.height as f32 * self.scale).round() as u32)
     }
 
     /// What the plugin accepts nearest to `requested`.
