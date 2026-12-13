@@ -17,6 +17,9 @@ impl W {
     fn u32(&mut self, v: u32) {
         self.0.extend_from_slice(&v.to_le_bytes())
     }
+    fn u64(&mut self, v: u64) {
+        self.0.extend_from_slice(&v.to_le_bytes())
+    }
     fn f32(&mut self, v: f32) {
         self.0.extend_from_slice(&v.to_le_bytes())
     }
@@ -156,5 +159,10 @@ pub fn frame(
     let (audition_id, audition_pos) = shared.chord_preview();
     w.u32(audition_id);
     w.f32(audition_pos);
+    // trailing: realtime sheds (muted stretches after a tripped CPU fuse), the count of
+    // effects the hog watchdog has muted and the last muted one's id (0 = none)
+    w.u32(shared.sheds());
+    w.u32(shared.hogged());
+    w.u64(shared.hog_id());
     w.0
 }

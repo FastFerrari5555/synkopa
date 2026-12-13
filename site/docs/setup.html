@@ -202,6 +202,7 @@
             <li>If the count climbs, choose the next larger <strong>Buffer</strong>. While mixing, 512 or 1024 samples is fine.<span class="result"><strong>Underruns</strong> stays at <strong>None since reset</strong> while the loop plays.</span></li>
           </ol>
           <p>Still crackling? Close other heavy programs. Many instances of heavy plugins cost the most.</p>
+          <p>On Linux the realtime CPU budget can run out entirely: Synkopa then mutes the audio for about a second and shows a notice instead of quitting — playback holds its position. If an effect or plugin was the cause, it is muted by itself (a notice names it); reopen it to keep using it.</p>
 
           <h3>You hear yourself late while recording</h3>
           <p>When you play a MIDI keyboard or sing through Synkopa, a large buffer makes the sound reach your headphones late. Choose a smaller <strong>Buffer</strong> while you record, then raise it again for mixing.</p>

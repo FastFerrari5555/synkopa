@@ -795,6 +795,8 @@ export const de: Record<keyof typeof en, string> = {
   "a.tb.cpuActOpen": "Klicken für Audioeinstellungen: Ein größerer Puffer verhindert Aussetzer.",
   "a.tb.cpuOff": "Audio läuft nicht, es gibt also keine Last zu messen. Klicken Sie für Audioeinstellungen.",
   "a.tb.underrunReset": "Aussetzerzähler zurückgesetzt",
+  "a.guard.shed": "Das Audio hat sich kurz stummgeschaltet — das Echtzeit-CPU-Budget war aufgebraucht (Überlast). Die Wiedergabe hält ihre Position; bei Wiederholung den Puffer vergrößern.",
+  "a.guard.hog": "{name} auf {ins} hat sich stummgeschaltet — es hat den Audiothread überlastet. Zum Weiternutzen erneut öffnen.",
   "a.tb.tapKbd": "Weiter TAP tippen",
   "a.tb.tapKeep": "Tap-Tempo — weiter im Takt tippen…",
   "a.tb.tapMenu": "Tap-Tempo",

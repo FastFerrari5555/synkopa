@@ -14,6 +14,7 @@
 //       recording's notes — the finished ones not sent before (from index `offset` of the take) and the held ones,
 //       each note {u32 channel, u32 key, f32 velocity 0..1, f32 step, f32 len (steps)}
 //   u32 chordAuditionId · f32 chordAuditionPos (last audition to reach audio, seconds or -1)
+//   u32 sheds · u32 hogged · u64 hogId (realtime shed count, watchdog-muted fx count and last muted id; absent in old frames)
 //
 // The decoder writes into long-lived objects so a 60 Hz stream does not allocate per frame.
 
@@ -72,6 +73,12 @@ export interface Frame {
   /** fx present in *this* frame (analysis frames only). */
   fxIds: number[];
   rec: RecFrame | null;
+  /** Realtime sheds: times the engine muted itself to survive a blown CPU budget (0 = none). */
+  sheds: number;
+  /** Effects the hog watchdog muted for repeatedly missing the deadline (0 = none). */
+  hogged: number;
+  /** Id of the last watchdog-muted effect (0 = none). */
+  hogId: number;
 }
 
 export class TelemetryDecoder {
@@ -79,6 +86,7 @@ export class TelemetryDecoder {
     seq: 0, beat: 0, playing: false, recording: false, previewing: false,
     inLevel: 0, previewPos: -1, cpu: 0, chordAuditionId: 0, chordAuditionPos: -1,
     patBeat: -1, underruns: 0, collisions: [], patCount: 0, patRec: null, ins: new Map(), fxIds: [], rec: null,
+    sheds: 0, hogged: 0, hogId: 0,
   };
   /** Latest analysis per fx id (persists across frames that carry no fx). */
   fx = new Map<number, FxFrame>();
@@ -204,6 +212,10 @@ export class TelemetryDecoder {
       if (o < buf.byteLength && o + 8 > buf.byteLength) return false;
       f.chordAuditionId = o + 8 <= buf.byteLength ? v.getUint32(o, true) : 0;
       f.chordAuditionPos = o + 8 <= buf.byteLength ? v.getFloat32(o + 4, true) : -1;
+      o += 8;
+      f.sheds = o + 4 <= buf.byteLength ? v.getUint32(o, true) : 0; o += 4;
+      f.hogged = o + 4 <= buf.byteLength ? v.getUint32(o, true) : 0; o += 4;
+      f.hogId = o + 8 <= buf.byteLength ? Number(v.getBigUint64(o, true)) : 0; o += 8;
     } catch {
       return false;
     }
@@ -233,6 +245,9 @@ export interface EncFrame {
   collisions?: Collision[];
   patCount?: number;
   patRec?: PatRecF | null;
+  sheds?: number;
+  hogged?: number;
+  hogId?: number;
   ins: { id: number; l: number; r: number; rl?: number; rr?: number }[];
   fx: EncFx[];
   rec: null | { track: number; clipStart: number; seconds: number; peakOffset: number; peaks: ArrayLike<number> };
@@ -243,7 +258,7 @@ export function encodeFrame(f: EncFrame): ArrayBuffer {
   const xyBytes = f.fx.reduce((a, e) => a + (e.xy?.length ?? 0) * 4, 0);
   const nCol = f.collisions?.length ?? 0;
   const prBytes = f.patRec ? 12 + 8 + (f.patRec.done.length + f.patRec.held.length) * 20 : 0;
-  const size = 36 + f.ins.length * 20 + 4 + f.fx.length * FX_BYTES + xyBytes + 4 + recBytes + 8 + 4 + 4 + nCol * 28 + 8 + 4 + prBytes + 8;
+  const size = 36 + f.ins.length * 20 + 4 + f.fx.length * FX_BYTES + xyBytes + 4 + recBytes + 8 + 4 + 4 + nCol * 28 + 8 + 4 + prBytes + 8 + 16;
   const buf = new ArrayBuffer(size);
   const v = new DataView(buf);
   v.setUint32(0, MAGIC, true);
@@ -306,5 +321,9 @@ export function encodeFrame(f: EncFrame): ArrayBuffer {
   }
   v.setUint32(o, f.chordAuditionId ?? 0, true);
   v.setFloat32(o + 4, f.chordAuditionPos ?? -1, true);
+  o += 8;
+  v.setUint32(o, (f.sheds ?? 0) >>> 0, true); o += 4;
+  v.setUint32(o, (f.hogged ?? 0) >>> 0, true); o += 4;
+  v.setBigUint64(o, BigInt(f.hogId ?? 0), true);
   return buf;
 }

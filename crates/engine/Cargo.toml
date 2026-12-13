@@ -30,5 +30,9 @@ quick-xml = "0.42"
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 audio_thread_priority = "0.35"
 
+# SIGXCPU handler (RealtimeKit's RTTIME fuse) — see rt.rs `install_shed_handler`
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 hound.workspace = true

@@ -5,6 +5,7 @@ import { createSignal } from '../lib/reactive';
 import { TelemetryDecoder, type FxFrame, type PatRecF, type RecNoteF } from '../api/telemetry';
 import { noteMasterPeak } from './masterClip';
 import { noteUnderruns } from './underruns';
+import { noteRtGuard } from './rtGuard';
 import { noteCollisions } from './mixAssist';
 import { setU, U } from './ui';
 
@@ -80,6 +81,7 @@ function onFrame() {
   const master = f.ins.get(0);
   if (master) noteMasterPeak(master.l, master.r, f.beat, f.patBeat);
   noteUnderruns(f.underruns);
+  noteRtGuard(f.sheds, f.hogged, f.hogId);
   noteCollisions(f.collisions);
   const settled = teleClock.lastAt - cmdAt > SETTLE_MS;
   if (settled && f.playing !== U.playing) setU('playing', f.playing);

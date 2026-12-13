@@ -6256,6 +6256,7 @@ dependencies = [
  "audio_thread_priority",
  "flacenc",
  "hound",
+ "libc",
  "log",
  "midly",
  "mp3lame-encoder",

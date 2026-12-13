@@ -38,6 +38,19 @@ Rules that keep it fast:
   and the analysis of *open* effect windows arrive as one binary frame on a
   Tauri `Channel` (≤60 Hz). FFTs run on an analysis thread in Rust, only for
   effects whose window is open (`watch_fx`).
+* **Overload degrades instead of killing the process.** On Linux the audio
+  threads get `SCHED_FIFO` via RealtimeKit, which arms `RLIMIT_RTTIME`: a
+  thread that runs ~200 ms without blocking gets `SIGXCPU`, process-fatal by
+  default. A handler instead sets a shed flag the callback checks between
+  blocks, between insert jobs and inside each chain; on it, the engine mutes
+  ~1.4 s (transport holds) so the thread returns to blocking. The same mute
+  fires after a run of 32 late callbacks, which covers setups without the
+  fuse. Per effect, a watchdog in `run_chain` times each `process` call and
+  mutes (as a bypass, with the declick ramp) one that cannot keep the
+  deadline, so a single hogging plugin cannot starve the realtime threads —
+  it reports `hogged`/`hogId` on telemetry and the mute clears on any graph
+  rebuild. Offline renders skip all of it (`Rt::hog_watch`): a slow block
+  there is only a slower export.
 * **The UI draws with canvas** for anything that moves (playlist clips,
   meters, visualisations) with a single `requestAnimationFrame` loop; static
   layers (grids, curves that depend only on parameters) are cached offscreen.
@@ -1037,6 +1050,9 @@ u32 patRec          // 0, or 1 followed by the PAT-mode recording's notes so far
     // note = { u32 channel, u32 key, f32 velocity 0..1, f32 step, f32 len } — in the pattern's steps, as the take will land
 u32 chordAuditionId // last chord audition that reached audio (missing = 0)
 f32 chordAuditionPos // seconds into that audition, −1 once it finishes or is replaced (missing = −1)
+u32 sheds           // realtime sheds: callbacks the engine muted after a tripped CPU fuse or a run of late callbacks (missing = 0)
+u32 hogged          // effects the hog watchdog has muted for exceeding the block budget (missing = 0)
+u64 hogId           // id of the effect muted last (missing = 0)
 ```
 
 ## Performance budget

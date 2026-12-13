@@ -432,6 +432,9 @@ impl Engine {
             keep.push((b, d));
         }
         let mut rt = Rt::new(sr, block, cmd_rx, gb_tx, Arc::new(Shared::new()), taps, rec_tx);
+        // a render is not a realtime callback: a slow block is only a slower export, so the
+        // hog watchdog does not get to mute the effect that took its time
+        rt.hog_watch = false;
         let mut mask_rx = vec![];
         if let Some(d) = mask.as_deref_mut() {
             d.configure(&project);

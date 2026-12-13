@@ -37,6 +37,49 @@ fn rms_toward_silence(shared: &Shared, k: usize, n: usize, sr: f32) {
     }
 }
 
+// ------------------------------------------------------------------ realtime shed
+
+/// Set by the `SIGXCPU` handler (RealtimeKit's `RLIMIT_RTTIME` fuse on Linux) and read
+/// lock-free from any realtime thread. Checked between blocks, insert jobs and chain slots
+/// so the callback bails out and the thread returns to its blocking wait — which is what
+/// resets the kernel's accounting — instead of running on to the process-fatal default.
+static RT_SHED: AtomicBool = AtomicBool::new(false);
+
+#[inline]
+pub(crate) fn rt_shed() -> bool {
+    RT_SHED.load(Relaxed)
+}
+
+/// Seconds of muted callbacks after a shed: the cause is sustained overload, and the quiet
+/// stretch lets it drain before processing resumes.
+const SHED_MUTE_S: f32 = 1.4;
+/// Consecutive callbacks that missed their deadline before the engine sheds on its own
+/// (~87 ms at 128 frames): inside every realtime CPU budget, armed fuse or not.
+const LATE_SHED: u32 = 32;
+
+/// `SIGXCPU`'s default disposition core-dumps the whole process when a realtime thread burns
+/// its continuous CPU budget without blocking. Flag the shed state instead: the running
+/// callback notices, the next callbacks output silence, the thread goes back to blocking.
+#[cfg(target_os = "linux")]
+fn install_shed_handler() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe {
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = shed_sigxcpu as *const () as usize;
+        sa.sa_flags = libc::SA_RESTART;
+        libc::sigemptyset(&mut sa.sa_mask);
+        libc::sigaction(libc::SIGXCPU, &sa, std::ptr::null_mut());
+    });
+}
+
+#[cfg(target_os = "linux")]
+extern "C" fn shed_sigxcpu(_sig: i32) {
+    RT_SHED.store(true, Relaxed);
+}
+
+#[cfg(not(target_os = "linux"))]
+fn install_shed_handler() {}
+
 // ------------------------------------------------------------------ shared state
 
 /// Lock-free numbers the audio thread publishes for the UI.
@@ -98,6 +141,13 @@ pub struct Shared {
     /// How many `Cmd::CcReset`s (another project replaced the last one) the audio thread has
     /// processed: a landed value names the project it belongs to by this count.
     cc_epoch: AtomicU32,
+    /// Times the realtime CPU fuse tripped (or repeated missed deadlines forced a shed) and
+    /// the engine muted itself to survive: each would have been a fatal `SIGXCPU` before.
+    sheds: AtomicU32,
+    /// Effects the hog watchdog has muted so far (telemetry).
+    hogged: AtomicU32,
+    /// The most recently hogged effect's id, 0 while none (telemetry).
+    hog_id: AtomicU64,
 }
 
 /// A landed CC value as one atomic word: the value's bits, the low 8 bits of the reset
@@ -160,6 +210,9 @@ impl Shared {
             metronome_sound: AtomicU8::new(MetronomeSound::default() as u8),
             cc_landed: (0..128).map(|_| AtomicU64::new(u64::MAX)).collect(),
             cc_epoch: AtomicU32::new(0),
+            sheds: AtomicU32::new(0),
+            hogged: AtomicU32::new(0),
+            hog_id: AtomicU64::new(0),
         }
     }
     /// The packed value a learned binding on `cc` last landed (see [`pack_cc`]); `u64::MAX`
@@ -222,6 +275,18 @@ impl Shared {
     /// reports (possibly from the audio thread).
     pub fn add_underrun(&self) {
         self.underruns.fetch_add(1, Relaxed);
+    }
+    /// Times the engine muted itself to survive a realtime CPU overload (`RT_SHED`).
+    pub fn sheds(&self) -> u32 {
+        self.sheds.load(Relaxed)
+    }
+    /// Effects the hog watchdog has muted so far (0.5 s of grace applies to new slots).
+    pub fn hogged(&self) -> u32 {
+        self.hogged.load(Relaxed)
+    }
+    /// Id of the effect the hog watchdog last muted, 0 while none has.
+    pub fn hog_id(&self) -> u64 {
+        self.hog_id.load(Relaxed)
     }
     pub fn preview_pos(&self) -> f32 {
         fget(&self.preview_pos)
@@ -336,7 +401,27 @@ pub struct FxSlot {
     /// Sidechain: index of the insert whose post-fader output (`Graph::keys`) this effect
     /// listens to (`Processor::process_keyed`).
     pub key: Option<usize>,
+    /// Consecutive blocks in which this effect's `process` call alone cost more than
+    /// [`HOG_STRIKE_SHARE`] of the block period (see [`FxSlot::hog_check`]).
+    hog_strikes: u8,
+    /// Grace calls before the hog watchdog judges a fresh processor: its first blocks may
+    /// still be faulting code and caches in and are not representative.
+    hog_warm: u8,
+    /// The hog watchdog muted this slot. Behaves like [`FxSlot::bypass`] (declick ramp
+    /// included) but lives only on the realtime slot, so any graph rebuild clears it and a
+    /// muted-by-overload plugin can be re-enabled by touching it.
+    hog: bool,
 }
+
+/// A `process` call costing more than this share of one block period is a strike.
+const HOG_STRIKE_SHARE: f32 = 0.6;
+/// Strikes in a row that mute the slot.
+const HOG_STRIKES: u8 = 4;
+/// Grace `process` calls after (re)creation that the watchdog does not judge.
+const HOG_WARMUP: u8 = 32;
+/// One call slower than this many seconds mutes the slot at once, whatever the buffer size
+/// (a call that long is a large dent in the realtime CPU budget on any quantum).
+const HOG_KILL_S: f32 = 0.05;
 
 impl FxSlot {
     /// `latency` in samples (allocates; call off the audio thread).
@@ -362,6 +447,30 @@ impl FxSlot {
             dly_r: vec![0.0; latency],
             dly_w: 0,
             key: None,
+            hog_strikes: 0,
+            hog_warm: 0,
+            hog: false,
+        }
+    }
+
+    /// Called after each `process`/`process_keyed` with the call's wall-clock time and the
+    /// block period. An effect (hosted plugin or built-in) that repeatedly cannot keep the
+    /// deadline is muted like a bypass, so one misbehaving plugin cannot starve the realtime
+    /// thread into `SIGXCPU` — the rest of the chain keeps playing.
+    fn hog_check(&mut self, spent: f32, period: f32, shared: &Shared) {
+        if self.hog {
+            return;
+        }
+        if self.hog_warm < HOG_WARMUP {
+            self.hog_warm += 1;
+            return;
+        }
+        let kill = spent > (period * 4.0).min(HOG_KILL_S);
+        self.hog_strikes = if spent > period * HOG_STRIKE_SHARE { self.hog_strikes.saturating_add(1) } else { 0 };
+        if kill || self.hog_strikes >= HOG_STRIKES {
+            self.hog = true;
+            shared.hog_id.store(self.id, Relaxed);
+            shared.hogged.fetch_add(1, Relaxed);
         }
     }
 
@@ -1815,6 +1924,16 @@ pub struct Rt {
     /// Frames still to render muted before the music at the start position is heard: the
     /// playback latency at the last Play, rendered ahead of the device clock (pre-roll).
     preroll: usize,
+    /// Callbacks left to output silence after a realtime shed (`RT_SHED`) or a run of
+    /// missed deadlines. While it counts the callback only drains commands: the transport
+    /// and the note queues hold so the song resumes where it was — it lags, it survives.
+    shed_blocks: u32,
+    /// Consecutive callbacks that missed their deadline; a run of them sheds without
+    /// waiting for the kernel's fuse (which may not even be armed off rtkit).
+    late: u32,
+    /// True on a realtime callback; false on an offline render, where a slow block is just a
+    /// slower export and the hog watchdog must not mute effects (`hog_check` is skipped).
+    pub(crate) hog_watch: bool,
     /// Seconds one frame of pre-roll took at most (budget estimate), 0 = not measured yet.
     pre_cost: f64,
     /// Scratch output of pre-roll blocks.
@@ -1919,6 +2038,7 @@ impl Rt {
         record: rtrb::Producer<f32>,
     ) -> Self {
         shared.sample_rate.store(sr as u32, Relaxed);
+        install_shed_handler();
         Self {
             sr,
             max_block,
@@ -2007,6 +2127,9 @@ impl Rt {
             pat_grow: false,
             pat_count: 0.0,
             pat_count_len: 0.0,
+            hog_watch: true,
+            shed_blocks: 0,
+            late: 0,
         }
     }
 
@@ -3131,16 +3254,43 @@ impl Rt {
         let _no_denormals = crate::processor::NoDenormals::new();
         self.drain();
         let n = out_l.len();
+        let period = n as f32 / self.sr;
+        // The realtime CPU fuse tripped (SIGXCPU) or callbacks keep missing the deadline:
+        // mute a stretch instead of running the thread into the kill that follows. Commands
+        // still drain and the transport and note queues hold, so the song resumes where it
+        // was — it lags, it survives. Offline renders are excluded (`hog_watch`): a slow
+        // block there is a slower export, and a shed would mute its audio.
+        if self.hog_watch && (RT_SHED.swap(false, Relaxed) || self.late >= LATE_SHED) {
+            self.late = 0;
+            self.shed_blocks = (SHED_MUTE_S / period).ceil() as u32;
+            self.shared.sheds.fetch_add(1, Relaxed);
+        }
+        if self.shed_blocks > 0 {
+            self.shed_blocks -= 1;
+            out_l.fill(0.0);
+            out_r.fill(0.0);
+            // no dispatch follows: let the workers park instead of spinning the mute out
+            if let Some(p) = self.pool.as_ref() {
+                p.rest();
+            }
+            return;
+        }
         self.mout_retry_flush();
         // MIDI out note-offs whose time has come (see `mout_offs`): due ones join the ring
         // with their exact frame offset, later ones stay parked. A failed push keeps the
         // entry (the ring is FIFO-full: this pass stops, the next callback retries).
         self.mout_release(n);
-        let period = n as f32 / self.sr;
         let pre = self.pre_roll(t0, n, period as f64);
         let mut pos = 0;
         let own = Instant::now();
         while pos < n {
+            if self.hog_watch && rt_shed() {
+                // bailing out mid-callback: silence the unwritten tail; the next callback
+                // sees the flag still set and starts the muted stretch
+                out_l[pos..].fill(0.0);
+                out_r[pos..].fill(0.0);
+                break;
+            }
             let m = (n - pos).min(self.max_block);
             let inp = input.map(|(l, r)| (&l[pos.min(l.len())..(pos + m).min(l.len())], &r[pos.min(r.len())..(pos + m).min(r.len())]));
             let mute = self.preroll.min(m);
@@ -3169,8 +3319,11 @@ impl Rt {
         let spent = t0.elapsed().as_secs_f32();
         // later than the audio it rendered lasts: the device ran dry before this block arrived
         // (the pre-roll counts here: the deadline is missed all the same)
-        if missed_deadline(spent, period) {
+        if self.hog_watch && missed_deadline(spent, period) {
             self.shared.add_underrun();
+            self.late = self.late.saturating_add(1);
+        } else {
+            self.late = 0;
         }
         // the pre-roll is not this callback's load (the meter would only show its spike)
         let load = (spent - pre).max(0.0) / period.max(1e-6);
@@ -3680,20 +3833,20 @@ impl Rt {
                             // allocation-free: run_chain pushes taps only for ids found in the
                             // watch slice, and this one is empty, so both Vecs stay zero-capacity
                             let mut no_taps = Taps { input: Vec::new(), output: Vec::new() };
-                            process_insert(ins, j + 1, n, &ctx, aligned, enabled, &[], &mut no_taps, shared, keys);
+                            process_insert(ins, j + 1, n, &ctx, aligned, enabled, self.hog_watch, &[], &mut no_taps, shared, keys);
                         }
                     });
                     if !watch.is_empty() {
                         for (k, insert) in g.inserts.iter_mut().enumerate().skip(1) {
                             if insert.level == lv && watched(insert) {
-                                process_insert(insert, k, n, &ctx, aligned, enabled, watch, &mut self.taps, shared, keys);
+                                process_insert(insert, k, n, &ctx, aligned, enabled, self.hog_watch, watch, &mut self.taps, shared, keys);
                             }
                         }
                     }
                 } else {
                     for (k, insert) in g.inserts.iter_mut().enumerate().skip(1) {
                         if insert.level == lv {
-                            process_insert(insert, k, n, &ctx, aligned, enabled, watch, &mut self.taps, &self.shared, keys);
+                            process_insert(insert, k, n, &ctx, aligned, enabled, self.hog_watch, watch, &mut self.taps, &self.shared, keys);
                         }
                     }
                 }
@@ -3723,7 +3876,7 @@ impl Rt {
                     master.r[i] += ins.r[i];
                 }
             }
-            process_insert(master, 0, n, &ctx, aligned, enabled, watch, &mut self.taps, &self.shared, &g.keys);
+            process_insert(master, 0, n, &ctx, aligned, enabled, self.hog_watch, watch, &mut self.taps, &self.shared, &g.keys);
             if listen {
                 for (ins, tap) in g.inserts.iter().zip(self.mask_taps.iter_mut()).skip(1) {
                     // a full ring drops the block (the detector only loses a little time)
@@ -4245,6 +4398,9 @@ fn process_insert(
     ctx: &ProcessCtx,
     aligned: bool,
     enabled: bool,
+    // true on a realtime callback: the hog watchdog may mute an effect; false on offline
+    // renders (a slow block is just a slower export)
+    hog_watch: bool,
     watch: &[Id],
     taps: &mut Taps,
     shared: &Shared,
@@ -4252,6 +4408,17 @@ fn process_insert(
 ) {
     // also set here: offline renders run chains on worker threads, each with its own float mode
     let _no_denormals = crate::processor::NoDenormals::new();
+    if hog_watch && rt_shed() {
+        // realtime shed (`RT_SHED`): whichever thread took this job finishes it immediately
+        // with silence so the callback can return to blocking before the fuse burns more
+        ins.l[..n].fill(0.0);
+        ins.r[..n].fill(0.0);
+        ins.dirty = true;
+        ins.idle = true;
+        rms_toward_silence(shared, k, n, ctx.sample_rate);
+        ins.g_cur = if ins.on { ins.gain } else { 0.0 };
+        return;
+    }
     let gate = gate(ins, n, enabled, watch);
     ins.idle = gate == Gate::Idle;
     if ins.idle {
@@ -4263,7 +4430,7 @@ fn process_insert(
     // the chain, the fader or the PDC line writes into the buffer this block
     ins.dirty = true;
     if gate == Gate::Run {
-        run_chain(ins, n, ctx, watch, taps, shared, keys);
+        run_chain(ins, n, ctx, hog_watch, watch, taps, shared, keys);
         // the strip EQ (FL's track EQ): after the effects, before width, pan and fader
         let InsertRt { eq, l, r, .. } = ins;
         eq.process(l, r, n, ctx.sample_rate);
@@ -4413,7 +4580,7 @@ fn gate(ins: &mut InsertRt, n: usize, enabled: bool, watch: &[Id]) -> Gate {
             if !watch.is_empty() && watch.contains(&s.id) {
                 return Gate::Run;
             }
-            if s.bypass {
+            if s.bypass || s.hog {
                 // a bypass ramp-out — and the dry handoff after it — is still audible: the
                 // chain keeps running until both fades settle, whatever the tails say. The
                 // flip may land after the silence began, so the elapsed quiet does not cover
@@ -4459,12 +4626,29 @@ fn gate(ins: &mut InsertRt, n: usize, enabled: bool, watch: &[Id]) -> Gate {
     }
 }
 
-fn run_chain(ins: &mut InsertRt, n: usize, ctx: &ProcessCtx, watch: &[Id], taps: &mut Taps, shared: &Shared, keys: &[Vec<f32>]) {
+#[allow(clippy::too_many_arguments)]
+fn run_chain(
+    ins: &mut InsertRt,
+    n: usize,
+    ctx: &ProcessCtx,
+    hog_watch: bool,
+    watch: &[Id],
+    taps: &mut Taps,
+    shared: &Shared,
+    keys: &[Vec<f32>],
+) {
     let low_lat = ins.low_lat;
     // bypass declick: the wet contribution ramps over ~5 ms in either direction, so flipping
     // bypass never cuts a ringing tail (or a fed delay line) in one sample
     let declick = 1.0 / (0.005 * ctx.sample_rate);
+    let period = n as f32 / ctx.sample_rate;
     for slot in ins.fx.iter_mut() {
+        if hog_watch && rt_shed() {
+            // realtime shed: the slots that already ran wrote into the buffer; the rest just
+            // do not add their wet, so the chain ends here with a coherent (dry) result
+            break;
+        }
+        let bypassed = slot.bypass || slot.hog;
         let delayed = !slot.dly_l.is_empty();
         if low_lat && delayed {
             continue; // low-latency monitoring: look-ahead effects are bypassed
@@ -4475,11 +4659,11 @@ fn run_chain(ins: &mut InsertRt, n: usize, ctx: &ProcessCtx, watch: &[Id], taps:
         }
         // the wet path runs while it is audible or still ramping out: a bypassed slot whose
         // fade has reached 0 costs nothing again
-        let fading = (!slot.bypass && slot.mix > 0.0005) || (slot.bypass && slot.fade > 0.0);
+        let fading = (!bypassed && slot.mix > 0.0005) || (bypassed && slot.fade > 0.0);
         // the wet is gone, but the dry path still sits on the old latency: hand it back in a
         // second declick (dropping the delay in one step would click with a phase jump)
-        let releasing = slot.bypass && slot.fade <= 0.0 && slot.dly_fade > 0.0 && delayed;
-        if !slot.bypass && slot.mix <= 0.0005 && delayed {
+        let releasing = bypassed && slot.fade <= 0.0 && slot.dly_fade > 0.0 && delayed;
+        if !bypassed && slot.mix <= 0.0005 && delayed {
             // fully dry: still late by the latency PDC is compensating for
             slot.delay_dry(&mut ins.l[..n], &mut ins.r[..n]);
         } else if releasing {
@@ -4503,7 +4687,7 @@ fn run_chain(ins: &mut InsertRt, n: usize, ctx: &ProcessCtx, watch: &[Id], taps:
             if let Some(p) = slot.proc.as_mut() {
                 let mix = slot.mix.min(1.0);
                 let mut g = slot.fade;
-                let down = slot.bypass;
+                let down = bypassed;
                 // the ramp must run whenever the wet scale is not settled: a bypass flip at
                 // full Mix arrives with g == 1.0 and still has to ramp down to dry
                 let blending = mix < 0.9995 || g < 0.9995 || down;
@@ -4511,9 +4695,13 @@ fn run_chain(ins: &mut InsertRt, n: usize, ctx: &ProcessCtx, watch: &[Id], taps:
                     ins.dry_l[..n].copy_from_slice(&ins.l[..n]);
                     ins.dry_r[..n].copy_from_slice(&ins.r[..n]);
                 }
+                let pt = Instant::now();
                 match slot.key.and_then(|k| keys.get(k)).filter(|key| key.len() >= n) {
                     Some(key) => p.process_keyed(&mut ins.l[..n], &mut ins.r[..n], &key[..n], ctx),
                     None => p.process(&mut ins.l[..n], &mut ins.r[..n], ctx),
+                }
+                if hog_watch {
+                    slot.hog_check(pt.elapsed().as_secs_f32(), period, shared);
                 }
                 // a misbehaving (hosted) effect must not poison the effects after it and the
                 // mix: a filter fed one NaN stays NaN for good
@@ -4545,12 +4733,12 @@ fn run_chain(ins: &mut InsertRt, n: usize, ctx: &ProcessCtx, watch: &[Id], taps:
             }
         }
         if let Some(w) = w {
-            let wet = if slot.bypass { None } else { slot.proc.as_ref().and_then(|p| p.wet_tap()) };
+            let wet = if bypassed { None } else { slot.proc.as_ref().and_then(|p| p.wet_tap()) };
             match wet {
                 Some(wet) if !wet.is_empty() => push_stereo(&mut taps.output[w], wet, wet),
                 _ => push_stereo(&mut taps.output[w], &ins.l[..n], &ins.r[..n]),
             }
-            let gr = if slot.bypass { 0.0 } else { slot.proc.as_ref().map(|p| p.gain_reduction_db()).unwrap_or(0.0) };
+            let gr = if bypassed { 0.0 } else { slot.proc.as_ref().map(|p| p.gain_reduction_db()).unwrap_or(0.0) };
             fset(&shared.gr[w], gr);
             let mut m = [0f32; METERS];
             if let Some(p) = slot.proc.as_ref() {
@@ -5027,5 +5215,148 @@ mod underrun_tests {
         s.add_underrun();
         s.add_underrun();
         assert_eq!(s.underruns(), 2);
+    }
+}
+
+#[cfg(test)]
+mod shed_tests {
+    use super::*;
+
+    fn rt_with_shed(shed_blocks: u32) -> Rt {
+        let (_tx, rx) = rtrb::RingBuffer::<Cmd>::new(8);
+        let (gtx, _grx) = rtrb::RingBuffer::<Garbage>::new(8);
+        let (rtx, _rrx) = rtrb::RingBuffer::<f32>::new(1024);
+        let mut rt = Rt::new(48000.0, 128, rx, gtx, Arc::new(Shared::new()), Taps { input: Vec::new(), output: Vec::new() }, rtx);
+        rt.shed_blocks = shed_blocks;
+        rt
+    }
+
+    #[test]
+    fn a_muted_callback_outputs_silence_and_drains() {
+        let mut rt = rt_with_shed(3);
+        let (mut l, mut r) = (vec![9f32; 128], vec![9f32; 128]);
+        rt.process(&mut l, &mut r, None);
+        assert!(l.iter().all(|&x| x == 0.0) && r.iter().all(|&x| x == 0.0));
+        assert_eq!(rt.shed_blocks, 2);
+        // transport frames do not advance while muted
+        assert_eq!(rt.abs_frames, 0);
+    }
+
+    #[test]
+    fn a_set_flag_mutes_the_next_callback_and_is_consumed() {
+        let mut rt = rt_with_shed(0);
+        let (mut l, mut r) = (vec![0f32; 128], vec![0f32; 128]);
+        RT_SHED.store(true, Relaxed);
+        rt.process(&mut l, &mut r, None);
+        let expected = (SHED_MUTE_S / (128.0 / 48000.0)).ceil() as u32;
+        assert_eq!(rt.shed_blocks, expected - 1);
+        assert_eq!(rt.shared.sheds(), 1);
+        // the flag was consumed: the mute window ends on its own count
+        assert!(!rt_shed());
+        for _ in 0..expected - 1 {
+            rt.process(&mut l, &mut r, None);
+        }
+        assert_eq!(rt.shed_blocks, 0);
+        RT_SHED.store(false, Relaxed);
+    }
+
+    #[test]
+    fn a_missed_deadline_run_forces_shed_without_the_signal() {
+        let mut rt = rt_with_shed(0);
+        rt.late = LATE_SHED;
+        let (mut l, mut r) = (vec![0f32; 128], vec![0f32; 128]);
+        rt.process(&mut l, &mut r, None);
+        assert_eq!(rt.shared.sheds(), 1);
+        assert!(rt.shed_blocks > 0);
+        assert!(l.iter().all(|&x| x == 0.0));
+    }
+
+    #[test]
+    fn an_offline_render_never_sheds() {
+        // a bounce's slow block is just a slower export: hog_watch off means no mute, no
+        // late-run, and the flag is not consumed either (the live callback may still need it)
+        let mut rt = rt_with_shed(0);
+        rt.hog_watch = false;
+        rt.late = LATE_SHED;
+        RT_SHED.store(true, Relaxed);
+        let (mut l, mut r) = (vec![0f32; 128], vec![0f32; 128]);
+        rt.process(&mut l, &mut r, None);
+        assert_eq!(rt.shed_blocks, 0);
+        assert_eq!(rt.shared.sheds(), 0);
+        assert!(rt_shed());
+        RT_SHED.store(false, Relaxed);
+    }
+
+    fn slot_with(kind_bypass: bool) -> FxSlot {
+        FxSlot::new(7, FxKind::Limit, kind_bypass, 1.0, None, None, 0)
+    }
+
+    #[test]
+    fn hog_warmup_ignores_slow_calls() {
+        let shared = Shared::new();
+        let mut s = slot_with(false);
+        for _ in 0..HOG_WARMUP {
+            s.hog_check(1.0, 0.003, &shared);
+        }
+        assert!(!s.hog);
+        assert_eq!(shared.hogged(), 0);
+    }
+
+    #[test]
+    fn hog_trips_after_consecutive_slow_blocks() {
+        let shared = Shared::new();
+        let mut s = slot_with(false);
+        s.hog_warm = HOG_WARMUP;
+        let period = 0.003;
+        for _ in 0..HOG_STRIKES - 1 {
+            s.hog_check(period * 0.9, period, &shared);
+            assert!(!s.hog);
+        }
+        s.hog_check(period * 0.9, period, &shared);
+        assert!(s.hog);
+        assert_eq!(shared.hogged(), 1);
+        assert_eq!(shared.hog_id(), 7);
+        // a clean block between slow ones resets the count
+        let mut s2 = slot_with(false);
+        s2.hog_warm = HOG_WARMUP;
+        s2.hog_check(period * 0.9, period, &shared);
+        s2.hog_check(0.0001, period, &shared);
+        s2.hog_check(period * 0.9, period, &shared);
+        assert!(!s2.hog);
+    }
+
+    #[test]
+    fn a_single_egregious_call_mutes_the_slot() {
+        let shared = Shared::new();
+        let mut s = slot_with(false);
+        s.hog_warm = HOG_WARMUP;
+        s.hog_check(HOG_KILL_S + 0.01, 0.003, &shared);
+        assert!(s.hog);
+    }
+
+    #[test]
+    fn a_shed_job_renders_silence_and_marks_the_insert() {
+        let shared = Shared::new();
+        let mut ins = InsertRt::new(1, 1.0, 0.0, 1.0, true, vec![], 128);
+        ins.l[..64].fill(0.5);
+        RT_SHED.store(true, Relaxed);
+        let mut taps = Taps { input: Vec::new(), output: Vec::new() };
+        process_insert(
+            &mut ins,
+            0,
+            64,
+            &ProcessCtx { sample_rate: 48000.0, bpm: 120.0, beat: 0.0, playing: true },
+            true,
+            true,
+            true,
+            &[],
+            &mut taps,
+            &shared,
+            &[],
+        );
+        RT_SHED.store(false, Relaxed);
+        assert!(ins.idle);
+        assert!(ins.dirty);
+        assert!(ins.l[..64].iter().all(|&x| x == 0.0));
     }
 }

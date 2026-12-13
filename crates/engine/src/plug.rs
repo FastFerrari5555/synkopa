@@ -326,6 +326,11 @@ impl PlugBank {
         track_dirty: &mut [bool],
     ) {
         for s in self.insts.iter_mut() {
+            if crate::rt::rt_shed() {
+                // realtime shed: unrendered instances hold their queued events for the next
+                // block instead of keeping a blown realtime budget burning
+                break;
+            }
             let chan = chans.iter().find(|c| c.id == s.chan);
             let (g, pan) = chan.map(|c| (if c.on { c.gain } else { 0.0 }, c.pan)).unwrap_or((0.0, 0.0));
             let (pl, pr) = pan_gains(pan);
