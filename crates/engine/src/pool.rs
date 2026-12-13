@@ -237,16 +237,10 @@ fn boost_priority() {
     // class, or a worker preempted mid-job makes the callback wait past its deadline. Without
     // permission (no rtkit, no rtprio limit) they stay at normal priority.
     #[cfg(target_os = "linux")]
-    {
-        // If the user has an rtprio rlimit, take SCHED_FIFO directly: the rtkit path inside
-        // promote_current_thread_to_real_time self-caps this process's RLIMIT_RTTIME to one
-        // buffer period first (rtkit demands a non-unlimited fuse), and every child process
-        // inherits that cap — a Wine/yabridge host's RT threads then get SIGKILLed on the
-        // first init burst past ~10 ms. Direct scheduling keeps RLIMIT_RTTIME untouched.
-        let param = libc::sched_param { sched_priority: 10 }; // audio-thread-priority's RT_PRIO_DEFAULT
-        if unsafe { libc::sched_setscheduler(0, libc::SCHED_FIFO, &param) } != 0 {
-            let _ = audio_thread_priority::promote_current_thread_to_real_time(512, 48_000);
-        }
+    // 10 = audio-thread-priority's RT_PRIO_DEFAULT; the rtkit path only matters
+    // when the user has no rtprio rlimit (it self-caps RLIMIT_RTTIME there).
+    if !crate::rt::promote_fifo(10) {
+        let _ = audio_thread_priority::promote_current_thread_to_real_time(512, 48_000);
     }
     #[cfg(target_os = "macos")]
     // the handle only matters for an explicit demotion: the worker keeps the class until it exits

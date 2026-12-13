@@ -62,7 +62,9 @@ EOF
             [ -x "$d/wine" ] && export PATH="$d:$PATH"
         done
         cd app
-        exec env SYNKOPA_PLUGIN_ISO=1 cargo tauri dev
+        # WINEDEBUG=-all: the dcomp Present fixme stream would otherwise pipe
+        # thousands of lines/sec; WINEFSYNC: cheaper waits for the host threads.
+        exec env SYNKOPA_PLUGIN_ISO=1 WINEDEBUG=-all WINEFSYNC=1 cargo tauri dev
         ;;
     "") ;;
     *) echo "unknown option: $1 (try --quick, --workers, --gui)" >&2; exit 2 ;;

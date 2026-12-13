@@ -14,6 +14,7 @@ path = "src/bin/wave-iso-worker.rs"
 
 [dependencies]
 wave-engine.workspace = true
+audio_thread_priority = "0.35"
 wave-vst3 = { path = "../vst3-host" }
 wave-clap = { path = "../clap-host" }
 wave-plugin-windows = { path = "../plugin-windows" }

@@ -172,6 +172,15 @@ impl Processor for EchoFx {
 /// Serve a request slot + `rt_ring` until the process dies.
 fn dsp_loop(shm: &mut IsoShm, mut hosted: Hosted) {
     wave_engine::rt::install_shed_handler();
+    // The host's audio thread spin-waits on this one: it has to beat the GUI
+    // and plugin-host threads to the core or every block arrives late. Same
+    // class as the in-process pool workers — direct SCHED_FIFO when rtprio is
+    // held, rtkit otherwise (that path self-caps RLIMIT_RTTIME, and
+    // worker_main's raise_rttime already lifted the inherited soft bound, so
+    // re-capping here would resurrect the fuse for any Wine host we spawn).
+    if !wave_engine::rt::promote_fifo(10) {
+        let _ = audio_thread_priority::promote_current_thread_to_real_time(512, 48_000);
+    }
     let mut last_served = 0u64;
     let mut hb = 0u64;
     let mut scratch = Vec::with_capacity(2048);

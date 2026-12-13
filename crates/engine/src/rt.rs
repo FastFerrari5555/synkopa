@@ -82,6 +82,22 @@ extern "C" fn shed_sigxcpu(_sig: i32) {
 #[cfg(not(target_os = "linux"))]
 pub fn install_shed_handler() {}
 
+/// Give the calling thread `SCHED_FIFO` at `prio` directly. Prefer this over
+/// `audio_thread_priority` when the user holds an `rtprio` rlimit: the crate's
+/// rtkit path first self-caps the process's `RLIMIT_RTTIME` to one buffer
+/// period (rtkit demands a bounded fuse), and every child process inherits it.
+/// False without rtprio — callers fall back to the rtkit path there.
+#[cfg(target_os = "linux")]
+pub fn promote_fifo(prio: i32) -> bool {
+    let param = libc::sched_param { sched_priority: prio };
+    unsafe { libc::sched_setscheduler(0, libc::SCHED_FIFO, &param) == 0 }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn promote_fifo(_prio: i32) -> bool {
+    false
+}
+
 // ------------------------------------------------------------------ shared state
 
 /// Lock-free numbers the audio thread publishes for the UI.

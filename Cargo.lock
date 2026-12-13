@@ -6371,6 +6371,7 @@ dependencies = [
 name = "wave-plugin-iso"
 version = "0.4.0"
 dependencies = [
+ "audio_thread_priority",
  "libc",
  "log",
  "parking_lot",
