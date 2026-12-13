@@ -86,6 +86,14 @@ pub trait Processor: Send {
         self.reset();
     }
 
+    /// `process` blocks on a remote worker inside a bounded spin (plugin isolation):
+    /// the hog watchdog measures wall time and cannot tell waiting from working, so
+    /// it must not judge this slot — the round-trip deadline and the iso `late`
+    /// counter already cover a slow or dead worker.
+    fn is_remote(&self) -> bool {
+        false
+    }
+
     /// Current gain reduction in dB (≤ 0) for meters; 0 when not a dynamics processor.
     fn gain_reduction_db(&self) -> f32 {
         0.0

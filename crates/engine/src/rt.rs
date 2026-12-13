@@ -4771,7 +4771,9 @@ fn run_chain(
                     Some(key) => p.process_keyed(&mut ins.l[..n], &mut ins.r[..n], &key[..n], ctx),
                     None => p.process(&mut ins.l[..n], &mut ins.r[..n], ctx),
                 }
-                if hog_watch {
+                // A remote processor's `process` is a bounded wait on the worker, not
+                // CPU it burned: the hog watchdog would misread it as a hog.
+                if hog_watch && !p.is_remote() {
                     slot.hog_check(pt.elapsed().as_secs_f32(), period, shared);
                 }
                 // a misbehaving (hosted) effect must not poison the effects after it and the

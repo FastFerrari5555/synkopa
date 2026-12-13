@@ -64,8 +64,29 @@ pub fn run_worker_if_requested() -> bool {
     std::process::exit(worker_main());
 }
 
+/// This process's parent pid (the app); 0 where the platform cannot report
+/// it, in which case [`parent_died`] never fires.
+fn parent_pid() -> u32 {
+    #[cfg(unix)]
+    {
+        std::os::unix::process::parent_id()
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
+}
+
+/// The app dying reparents the worker (init or a subreaper), so a changed
+/// parent means orphaned — nothing is left to reap it, exit rather than
+/// keep a core spinning forever.
+fn parent_died(ppid: u32) -> bool {
+    ppid != 0 && parent_pid() != ppid
+}
+
 fn worker_main() -> i32 {
     raise_rttime();
+    let parent = parent_pid();
     let Some(fd) = std::env::var(crate::host::SHM_FD_ENV).ok().and_then(|s| s.parse::<i32>().ok()) else {
         eprintln!("plugin-iso worker: no shared-memory fd");
         return 2;
@@ -115,7 +136,7 @@ fn worker_main() -> i32 {
     // The DSP thread owns the processor; this thread keeps the handle.
     let shm_r = unsafe { &mut *shm };
     std::thread::Builder::new().name("plugin-iso-dsp".into()).spawn(move || dsp_loop(shm_r, hosted.0)).expect("spawn dsp thread");
-    ctrl_loop(shm, hosted.1, rx, &poll)
+    ctrl_loop(shm, hosted.1, rx, &poll, parent)
 }
 
 /// Instantiation failed: tell the host (via `state`) and mark the header.
@@ -197,7 +218,9 @@ fn dsp_loop(shm: &mut IsoShm, mut hosted: Hosted) {
         if hb.is_multiple_of(1024) {
             shm.header.heartbeat.store(hb, Relaxed);
         }
-        std::hint::spin_loop();
+        // Same-priority RT threads waiting on this loop's `done_seq` only ever run
+        // when this thread lets them: yield so a same-core peer is not starved.
+        std::thread::yield_now();
     }
 }
 
@@ -312,7 +335,13 @@ fn serve(shm: &mut IsoShm, hosted: &mut Hosted) {
 
 /// The worker's "UI thread" loop: the hosts' job queue, `main_ring` ops and the
 /// plugin-windows `PollLoop`, until `SHUTDOWN`.
-fn ctrl_loop(shm: *mut IsoShm, handle: HostedHandle, rx: Receiver<Job>, poll: &wave_plugin_windows::event_loop::PollLoop) -> i32 {
+fn ctrl_loop(
+    shm: *mut IsoShm,
+    handle: HostedHandle,
+    rx: Receiver<Job>,
+    poll: &wave_plugin_windows::event_loop::PollLoop,
+    parent: u32,
+) -> i32 {
     let shm = unsafe { &mut *shm };
     let mut windows: Option<wave_plugin_windows::Service> = None;
     let mut buf = Vec::with_capacity(4096);
@@ -327,6 +356,9 @@ fn ctrl_loop(shm: *mut IsoShm, handle: HostedHandle, rx: Receiver<Job>, poll: &w
             }
         }
         poll.run_once(std::time::Duration::from_millis(1));
+        if parent_died(parent) {
+            return 0;
+        }
     }
 }
 

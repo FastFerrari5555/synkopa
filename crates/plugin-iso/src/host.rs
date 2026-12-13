@@ -479,6 +479,10 @@ impl RemoteShared {
         let deadline = Instant::now() + block_budget(n, ctx.sample_rate);
         while shm.header.done_seq.load(Acquire) != seq && Instant::now() < deadline {
             std::hint::spin_loop();
+            // The worker's DSP thread runs at this thread's same RT priority: a bare
+            // spin starves it whenever both land on one core, so the peer must be
+            // offered the CPU.
+            std::thread::yield_now();
         }
         if shm.header.done_seq.load(Acquire) != seq {
             self.counters.late.fetch_add(1, Relaxed);
@@ -513,6 +517,10 @@ impl Processor for RemoteProcessor {
 
     fn process_keyed(&mut self, l: &mut [f32], r: &mut [f32], key: &[f32], ctx: &ProcessCtx) {
         self.run(l, r, Some(key), ctx);
+    }
+
+    fn is_remote(&self) -> bool {
+        true
     }
 
     fn set_params(&mut self, params: &ParamBlock) {
