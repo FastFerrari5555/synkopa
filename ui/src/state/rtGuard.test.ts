@@ -5,6 +5,8 @@ import { findFx, insName } from './store';
 vi.mock('./notice', () => ({ notify: vi.fn() }));
 // store pulls in the whole UI graph; only the lookup helpers matter here
 vi.mock('./store', () => ({ S: {}, findFx: vi.fn(() => null), insName: vi.fn(() => '?') }));
+const { pluginRestart } = vi.hoisted(() => ({ pluginRestart: vi.fn() }));
+vi.mock('../api/backend', () => ({ be: () => ({ pluginRestart }) }));
 import { _resetRtGuardState, noteRtGuard } from './rtGuard';
 
 const lastMsg = () => vi.mocked(notify).mock.calls.at(-1)![0] as string;
@@ -54,5 +56,16 @@ describe('realtime guard notices', () => {
     expect(lastMsg()).toContain('Crusher');
     noteRtGuard(0, 0, 0, 1, 7);
     expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers to restart the worker on a crash notice', () => {
+    vi.mocked(findFx).mockReturnValueOnce({ f: { type: 'plugin', plugin: { name: 'Crusher' } }, m: {} } as never);
+    vi.mocked(insName).mockReturnValueOnce('Channel 2');
+    noteRtGuard(0, 0, 0, 0, 0);
+    noteRtGuard(0, 0, 0, 1, 7);
+    const actions = vi.mocked(notify).mock.calls.at(-1)![1]!;
+    expect(actions).toHaveLength(1);
+    actions[0].act();
+    expect(pluginRestart).toHaveBeenCalledWith(7);
   });
 });

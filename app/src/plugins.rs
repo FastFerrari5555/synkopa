@@ -644,6 +644,28 @@ impl Plugins {
         Ok(base64::engine::general_purpose::STANDARD.encode(b))
     }
 
+    /// Process-isolated plugins only: kill the worker and let the supervisor
+    /// respawn it with the plugin's last state — also re-arms a supervisor
+    /// that had given up. In-process plugins have nothing to restart.
+    pub fn restart(&self, fx: Id) -> Result<(), String> {
+        match self.handle(fx)? {
+            Handle::Remote(h) => {
+                h.restart();
+                Ok(())
+            }
+            _ => Err("only a process-isolated plugin has a worker to restart".into()),
+        }
+    }
+
+    /// The isolated worker's status for the plugin's diagnosis view; `None`
+    /// for in-process plugins (isolation off — nothing to diagnose).
+    pub fn iso_status(&self, fx: Id) -> Result<Option<wave_plugin_iso::IsoStatus>, String> {
+        Ok(match self.handle(fx)? {
+            Handle::Remote(h) => Some(h.status()),
+            _ => None,
+        })
+    }
+
     pub fn set_param(&self, fx: Id, id: u32, v: f64) -> Result<(), String> {
         if !(0.0..=1.0).contains(&v) {
             return Err("plugin parameter values are normalised 0..1".into());

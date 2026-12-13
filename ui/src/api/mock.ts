@@ -57,7 +57,7 @@ import { synthVocal, vocalAt, vocalPeaks, type VocalSample } from './mockVocal';
 import type {
   AudioToMidiArgs, ClipSample, AudioToMidiResult,
   PreviewWave,
-  AudioConfig, AudioStatus, LatencyReport, AnyBuiltinKind, AutoVocalPlan, AutoVocalResult, RenderVoiceResult, VoiceBanksResult, AutoVocalStyle, Catalog, MasterListenResult, Clip, ExportAudioOptions, ExportResult, ExportStemsOptions, ExportStemsResult, ExportVideoOptions, ExportVideoResult, F0ModelStatus, Fx, Id, KeysStatus, LibraryFiles, LibraryList, Melody, MelodyChannel, MidiDevice, MidiStatus, MidiTransportConfig, MidiTransportButton, VelocityCurve, MusicAnalysis, ChordAnalysis, ChordDetail, InsertChords, CoachChord, ChordModelStatus, StructureModelStatus, Structure, Section, ChordQuality, ChordSegment, ChordsToPatternArgs, ChordsToPatternResult, ChordAuditionArgs, ChordAuditionResult, Op, OpenResult, PitchAnalysis, PitchTarget, Project, RefTune, MidiBecomes, MidiExportResult, MidiImportArgs, MidiImportResult, MidiInfo, Channel, Note, Pattern, SaveResult, RecentProject, Source, StateDto, Track, TransportDto, PluginInfo, PluginParam, PluginRef, PluginScan, PluginScanProblem, PluginScanTarget, PluginCrashSuspect, RelinkCandidate, StoreCatalog, StoreLink,
+  AudioConfig, AudioStatus, LatencyReport, AnyBuiltinKind, AutoVocalPlan, AutoVocalResult, RenderVoiceResult, VoiceBanksResult, AutoVocalStyle, Catalog, MasterListenResult, Clip, ExportAudioOptions, ExportResult, ExportStemsOptions, ExportStemsResult, ExportVideoOptions, ExportVideoResult, F0ModelStatus, Fx, Id, KeysStatus, LibraryFiles, LibraryList, Melody, MelodyChannel, MidiDevice, MidiStatus, MidiTransportConfig, MidiTransportButton, VelocityCurve, MusicAnalysis, ChordAnalysis, ChordDetail, InsertChords, CoachChord, ChordModelStatus, StructureModelStatus, Structure, Section, ChordQuality, ChordSegment, ChordsToPatternArgs, ChordsToPatternResult, ChordAuditionArgs, ChordAuditionResult, Op, OpenResult, PitchAnalysis, PitchTarget, Project, RefTune, MidiBecomes, MidiExportResult, MidiImportArgs, MidiImportResult, MidiInfo, Channel, Note, Pattern, SaveResult, RecentProject, Source, StateDto, Track, TransportDto, PluginInfo, PluginParam, PluginRef, PluginScan, PluginScanProblem, PluginScanTarget, PluginCrashSuspect, PluginStatus, RelinkCandidate, StoreCatalog, StoreLink,
   ExtractStemsResult, StemId, StemModelStatus, StemsProgress, SampleAnalyzed, SampleInfo, ProjectKey, MidiMap,
   CleanupAnalysis, CleanupApplyResult, CleanupModelStatus, CleanupProgress, CleanupSettings,
   MusicXmlExportResult, MusicXmlImportArgs, MusicXmlImportResult, MusicXmlInfo, NotationEvent, NotationMeasure, NotationScore, StaffViewArgs, StaffViewResult,
@@ -311,6 +311,10 @@ export class MockBackend implements Backend {
   private sampleTimer: ReturnType<typeof setTimeout> | null = null;
   /** Live plugin instances' parameters (VST3: normalized only; LV2: by port, with their real values). */
   private plugParams = new Map<Id, PluginParam[]>();
+  /** Plugins whose isolated worker the mock calls dead (test hook `killPlugin`). */
+  private dead = new Set<Id>();
+  /** Test hook: the plugin's isolated worker stops answering until `pluginRestart`. */
+  killPlugin(fxId: Id) { this.dead.add(fxId); }
   private lv2Real = new Map<Id, Map<number, number>>();
   private audio: AudioStatus = {
     host: 'wasapi', output: 'Głośniki (Realtek High Definition Audio)', input: 'Mikrofon (USB Audio)', sampleRate: null, bufferSize: null, inputChannel: null,
@@ -4150,6 +4154,15 @@ export class MockBackend implements Backend {
     }
     const p = this.plugParams.get(fxId)?.find(x => x.id === id);
     if (p) { p.value = value; p.display = (value * 100).toFixed(0) + ' %'; }
+  }
+  async pluginRestart(fxId: Id) {
+    if (!this.hosted(fxId)) throw new Error(`${fxId} is not a loaded plugin effect or instrument`);
+    this.dead.delete(fxId);
+  }
+  async pluginStatus(fxId: Id): Promise<PluginStatus> {
+    if (!this.hosted(fxId)) throw new Error(`${fxId} is not a loaded plugin effect or instrument`);
+    const dead = this.dead.has(fxId);
+    return { isolated: true, alive: !dead, late: 0, died: dead ? 1 : 0, restarts: 0, lastError: '' };
   }
 
   private readonly upd = new MockUpdates((done, total) => this.emit('update-progress', { done, total }));

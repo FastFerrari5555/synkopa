@@ -60,6 +60,7 @@ import { closeStems, STEMS } from './state/stems';
 import { MissingAudio } from './views/MissingAudio';
 import { LfoDialog } from './views/LfoDialog';
 import { PluginCrash } from './views/PluginCrash';
+import { PluginDiag } from './views/PluginDiag';
 import { MidiImport } from './views/MidiImport';
 import { MusicXmlImport } from './views/MusicXmlImport';
 import { FxPickerHost, openFxPicker } from './views/FxPicker';
@@ -535,6 +536,7 @@ export function App() {
       <MissingAudio />
       <LfoDialog />
       <PluginCrash />
+      <PluginDiag />
     </div>
     <Show when={U.openingProject}>
       <div class="overlay" style={{ 'z-index': 400 }}>

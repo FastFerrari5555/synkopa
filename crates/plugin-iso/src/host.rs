@@ -55,6 +55,9 @@ const CTRL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Auto-checkpoint of the plugin state, for the respawn to restore.
 const CHECKPOINT_EVERY: Duration = Duration::from_secs(30);
 const RESPAWN_TRIES: u32 = 5;
+/// After a full respawn burst failed, wait this long before trying again on
+/// its own (a `RemoteHandle::restart` call skips the wait entirely).
+const GIVEUP_RETRY: Duration = Duration::from_secs(60);
 /// Grace for a `SHUTDOWN` message before `kill`.
 const STOP_GRACE: Duration = Duration::from_millis(150);
 
@@ -80,6 +83,17 @@ pub struct IsoStats {
     pub died: u32,
     pub restarts: u32,
     pub last_id: u64,
+}
+
+/// What the plugin's diagnosis view shows: whether a worker is answering,
+/// the counters, and the last error a spawn produced ("" = none seen).
+#[derive(Clone, Debug)]
+pub struct IsoStatus {
+    pub alive: bool,
+    pub late: u32,
+    pub died: u32,
+    pub restarts: u32,
+    pub last_error: String,
 }
 
 /// Owned spawn parameters, for respawning the worker as it was first spawned.
@@ -175,6 +189,12 @@ pub(crate) struct RemoteShared {
     /// `get_state` calls and the supervisor's checkpoints.
     last_state: Mutex<Vec<u8>>,
     shutdown: AtomicBool,
+    /// Bumped by [`RemoteHandle::restart`]: the supervisor treats a change as a
+    /// manual respawn — kills the live link and retries even after it gave up.
+    restart_gen: AtomicU64,
+    /// The last `spawn_link` error (set on every failed attempt, cleared by a
+    /// landing worker) — the diagnosis view's evidence.
+    last_error: Mutex<String>,
     next_req: AtomicU64,
 }
 
@@ -378,35 +398,65 @@ fn supervise(weak: Weak<RemoteShared>) {
     let mut moved_at = Instant::now();
     let mut checkpoint_at = Instant::now() + CHECKPOINT_EVERY;
     let mut tries = 0u32;
+    let mut last_gen = 0u64;
+    let mut retry_at = Instant::now();
     loop {
         std::thread::sleep(SUPERVISE_TICK);
         let Some(shared) = weak.upgrade() else { return };
         if shared.shutdown.load(Relaxed) {
             return;
         }
+        // A manual restart pokes the loop past any give-up wait.
+        let gen = shared.restart_gen.load(Relaxed);
+        let manual = gen != last_gen;
+        if manual {
+            last_gen = gen;
+            tries = 0;
+            retry_at = Instant::now();
+        }
         let link = shared.link.lock().clone();
-        let Some(link) = link else { continue };
-        let exited = matches!(link.child.lock().try_wait(), Ok(Some(_)) | Err(_));
-        let hb = link.shm().header.heartbeat.load(Acquire);
+        let (exited, hb) = match &link {
+            Some(l) => (matches!(l.child.lock().try_wait(), Ok(Some(_)) | Err(_)), l.shm().header.heartbeat.load(Acquire)),
+            None => (false, 0),
+        };
         if hb != last_hb {
             last_hb = hb;
             moved_at = Instant::now();
         }
         // `is_dead` catches a latch that did not come from this loop (a test
         // kill, another thread's `kill`): it needs the respawn just the same.
-        if !(link.is_dead() || exited || moved_at.elapsed() > HEARTBEAT_STALE) {
+        // A missing link is a first spawn that failed — respawn it the same.
+        let dead = manual
+            || moved_at.elapsed() > HEARTBEAT_STALE
+            || match &link {
+                None => true,
+                Some(l) => l.is_dead() || exited,
+            };
+        if !dead {
             // healthy: checkpoint the state every so often for the respawn
-            if Instant::now() >= checkpoint_at
-                && shared.request(&link, ctrl_op::GET_STATE, &[]).map(|b| *shared.last_state.lock() = b).is_ok()
-            {
-                checkpoint_at = Instant::now() + CHECKPOINT_EVERY;
+            if let Some(link) = &link {
+                if Instant::now() >= checkpoint_at
+                    && shared.request(link, ctrl_op::GET_STATE, &[]).map(|b| *shared.last_state.lock() = b).is_ok()
+                {
+                    checkpoint_at = Instant::now() + CHECKPOINT_EVERY;
+                }
             }
             continue;
         }
-        link.latch_dead();
-        link.kill();
-        shared.counters.died.fetch_add(1, Relaxed);
-        shared.counters.last_id.store(shared.id, Relaxed);
+        if Instant::now() < retry_at {
+            continue;
+        }
+        if let Some(link) = &link {
+            link.latch_dead();
+            link.kill();
+        }
+        // `died` counts a live worker's death (it also feeds the crash
+        // notice): a first spawn that has not landed and a manual restart
+        // are not crashes.
+        if !manual && link.is_some() {
+            shared.counters.died.fetch_add(1, Relaxed);
+            shared.counters.last_id.store(shared.id, Relaxed);
+        }
         let state = shared.last_state.lock().clone();
         // the lock is held across the respawn: the audio thread only try-locks
         // (and would get silence from the dead link anyway)
@@ -417,19 +467,26 @@ fn supervise(weak: Weak<RemoteShared>) {
                 Ok(new_link) => {
                     *guard = Some(new_link);
                     shared.counters.restarts.fetch_add(1, Relaxed);
+                    shared.last_error.lock().clear();
                     tries = 0;
-                    log::warn!("plugin-iso: {} was restarted after its process died", shared.spec.name);
+                    log::warn!("plugin-iso: {}'s worker is up (start #{})", shared.spec.name, shared.counters.restarts.load(Relaxed));
                     break;
                 }
                 Err(e) => {
                     log::error!("plugin-iso: respawning {} failed ({e})", shared.spec.name);
+                    *shared.last_error.lock() = e;
                     std::thread::sleep(Duration::from_secs(1));
                 }
             }
         }
         if tries >= RESPAWN_TRIES {
-            log::error!("plugin-iso: giving up on {} — it stays silent", shared.spec.name);
-            return;
+            log::error!(
+                "plugin-iso: giving up on {} for now — it stays silent; a plugin restart or the next retry revives it",
+                shared.spec.name
+            );
+            tries = 0;
+            retry_at = Instant::now() + GIVEUP_RETRY;
+            continue;
         }
         (last_hb, moved_at) = (0, Instant::now());
     }
@@ -695,6 +752,23 @@ impl RemoteHandle {
     pub fn counters(&self) -> Arc<IsoCounters> {
         self.shared.counters.clone()
     }
+    /// Kill the worker so the supervisor respawns it with the plugin's last
+    /// state — also re-arms a supervisor that had given up respawning. The
+    /// actual respawn happens on the supervisor's next tick (a few ms).
+    pub fn restart(&self) {
+        self.shared.restart_gen.fetch_add(1, Relaxed);
+    }
+    /// Snapshot for the diagnosis view: is a worker answering, the counters,
+    /// and the last spawn failure the supervisor saw.
+    pub fn status(&self) -> IsoStatus {
+        IsoStatus {
+            alive: self.shared.live_link().is_some(),
+            late: self.shared.counters.late.load(Relaxed),
+            died: self.shared.counters.died.load(Relaxed),
+            restarts: self.shared.counters.restarts.load(Relaxed),
+            last_error: self.shared.last_error.lock().clone(),
+        }
+    }
     pub fn format(&self) -> Format {
         self.shared.spec.format
     }
@@ -759,11 +833,19 @@ impl RemoteHandle {
 // ------------------------------------------------------------ the spawn entry
 
 fn spawn_shared(id: u64, spec: Spec, state: Option<&[u8]>) -> Result<Arc<RemoteShared>, String> {
-    let link = spawn_link(&spec, state.unwrap_or(&[]))?;
+    spec.fits()?;
+    let state = state.unwrap_or(&[]);
+    if state.len() > STATE_BYTES {
+        return Err(format!("{}: saved state ({} bytes) does not fit the handshake", spec.name, state.len()));
+    }
+    // The worker spawns on the supervisor thread — a plugin's slow init (a
+    // Wine host's ~30 s boot) must not stall the caller, and a project load
+    // spawns many of these at once. The slot is silent until the first
+    // worker answers; the checks above stay hard errors: retrying cannot fix them.
     let shared = Arc::new(RemoteShared {
         id,
         spec,
-        link: Mutex::new(Some(link)),
+        link: Mutex::new(None),
         counters: Arc::new(IsoCounters {
             id,
             late: AtomicU32::new(0),
@@ -771,8 +853,10 @@ fn spawn_shared(id: u64, spec: Spec, state: Option<&[u8]>) -> Result<Arc<RemoteS
             restarts: AtomicU32::new(0),
             last_id: AtomicU64::new(0),
         }),
-        last_state: Mutex::new(state.unwrap_or(&[]).to_vec()),
+        last_state: Mutex::new(state.to_vec()),
         shutdown: AtomicBool::new(false),
+        restart_gen: AtomicU64::new(0),
+        last_error: Mutex::new(String::new()),
         next_req: AtomicU64::new(1),
     });
     let weak = Arc::downgrade(&shared);

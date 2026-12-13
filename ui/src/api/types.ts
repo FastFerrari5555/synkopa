@@ -1348,6 +1348,12 @@ export interface PluginScan {
 /** A plugin that was loaded when the last session ended without exiting: one of these may be why Synkopa died. */
 export interface PluginCrashSuspect { format: string; cid: string; name: string; path: string }
 /**
+ * A process-isolated plugin's worker status, for the plugin's diagnosis view (`isolated: false`
+ * for in-process plugins — nothing to diagnose). `alive`: a worker answers; `lastError` is the
+ * last spawn failure the supervisor saw ('' = none).
+ */
+export interface PluginStatus { isolated: boolean; alive?: boolean; late?: number; died?: number; restarts?: number; lastError?: string }
+/**
  * One parameter of a hosted plugin. `value`/`def` are normalized 0..1 (what `pluginSetParam` and automation take),
  * `display` the plugin's text for the value. LV2 adds the port's own range and kind: `real` within `min..max` in
  * `unit`, `steps` for discrete controls, `toggle`, `integer`, `log`, and `options` (scale points) for an enumeration.

@@ -26,3 +26,6 @@ libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 wave-lv2 = { path = "../lv2-host" }
+
+[dev-dependencies]
+base64.workspace = true

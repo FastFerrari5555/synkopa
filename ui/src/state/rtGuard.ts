@@ -5,6 +5,7 @@
 // thread, with `hogId` naming the last one, and `isoDied` — process-isolated plugins whose
 // worker process died, with `isoId` naming the last instance. Each rise gets one notice, once.
 import { t } from '../lib/i18n';
+import { be } from '../api/backend';
 import type { Fx } from '../api/types';
 import { notify } from './notice';
 import { findFx, insName, S } from './store';
@@ -33,10 +34,13 @@ export function noteRtGuard(sheds: number, hogged: number, hogId: number, isoDie
   }
   if (isoRose) {
     const ff = isoId ? findFx(isoId) : null;
+    // A worker can always be asked to start again — the supervisor respawns
+    // it with the plugin's last state, even after it gave up on its own.
+    const act = isoId ? [{ label: t('a.guard.restart'), act: () => void be().pluginRestart(isoId) }] : [];
     if (ff) {
-      notify(t('a.guard.crash', { name: fxLabel(ff.f), ins: insName(ff.m) }), [], 12000);
+      notify(t('a.guard.crash', { name: fxLabel(ff.f), ins: insName(ff.m) }), act, 12000);
     } else {
-      notify(t('a.guard.crashAnon'), [], 12000);
+      notify(t('a.guard.crashAnon'), act, 12000);
     }
   }
 }

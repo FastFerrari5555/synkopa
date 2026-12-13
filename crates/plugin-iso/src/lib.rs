@@ -33,8 +33,8 @@ mod host;
 mod worker;
 
 pub use host::{
-    enabled, spawn_echo_effect, spawn_effect, spawn_instrument, total_stats, IsoCounters, IsoStats, RemoteHandle, RemoteInstrument,
-    RemoteProcessor, SHM_FD_ENV, TOGGLE_ENV, WORKER_BIN_ENV, WORKER_ENV,
+    enabled, spawn_echo_effect, spawn_effect, spawn_instrument, total_stats, IsoCounters, IsoStats, IsoStatus, RemoteHandle,
+    RemoteInstrument, RemoteProcessor, SHM_FD_ENV, TOGGLE_ENV, WORKER_BIN_ENV, WORKER_ENV,
 };
 pub use worker::run_worker_if_requested;
 

@@ -10,7 +10,7 @@ import { t } from '../lib/i18n';
 import { ERR_NO_EDITOR } from '../api/errors';
 import { chanById } from './pattern';
 import { findFx, insName, S } from './store';
-import { say } from './ui';
+import { say, setU } from './ui';
 
 /** The error of a plugin without a window of its own (plugins.rs `NO_EDITOR`). */
 export const isNoEditor = (e: unknown) => String(e).replace(/^Error: /, '').startsWith(ERR_NO_EDITOR);
@@ -132,7 +132,13 @@ const pause = (ms: number) => new Promise(r => setTimeout(r, ms));
  */
 export async function showPlugin(id: Id, fallback: () => void): Promise<void> {
   const p = pluginOf(id);
-  if (!p || knownWithoutEditor(p.ref) || S.fxErrors[id] || !(await editorsHere())) return fallback();
+  if (!p || knownWithoutEditor(p.ref)) return fallback();
+  // An isolated plugin whose worker isn't answering (still spawning, or dead) has no window to
+  // show — not even Synkopa's, which would just report it failed: click gets the diagnosis
+  // dialog — status, the last spawn error, Restart.
+  const st = await be().pluginStatus(id).catch(() => null);
+  if (st?.isolated && !st.alive) { setU('pluginDiag', id); return; }
+  if (S.fxErrors[id] || !(await editorsHere())) return fallback();
   for (let tries = 0; ; tries++) {
     try {
       await openEditor(id);

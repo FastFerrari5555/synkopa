@@ -2181,6 +2181,22 @@ async fn plugin_set_param(app: St<'_>, fx_id: u64, id: u32, value: f64) -> R<()>
     tauri::async_runtime::spawn_blocking(move || actions::plugin_set_param(&*a, fx_id, id, value)).await.map_err(es)?
 }
 
+/// Kill a process-isolated plugin's worker; the supervisor respawns it with the plugin's
+/// last state. In-process plugins (isolation off) have no worker: the call errors.
+#[tauri::command]
+async fn plugin_restart(app: St<'_>, fx_id: u64) -> R<()> {
+    let a = app.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || actions::plugin_restart(&*a, fx_id)).await.map_err(es)?
+}
+
+/// The isolated worker's status for the plugin's diagnosis view (isolated: false when
+/// the plugin runs in-process): alive, late/died/restarts counters, the last spawn error.
+#[tauri::command]
+async fn plugin_status(app: St<'_>, fx_id: u64) -> R<Value> {
+    let a = app.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || actions::plugin_status(&*a, fx_id)).await.map_err(es)?
+}
+
 /// Whether automation `id` drives its target while playing (false = re-enable it): a manual
 /// tweak on an automated control overrides the envelope until re-enabled or stopped.
 #[tauri::command]
@@ -2655,6 +2671,8 @@ pub fn run(project_arg: Option<&str>) {
             plugin_params,
             plugin_state,
             plugin_set_param,
+            plugin_restart,
+            plugin_status,
             cli_status,
             app_info,
             net_ignore_cert_errors,

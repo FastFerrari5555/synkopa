@@ -10,6 +10,10 @@ use wave_engine::{ProcessCtx, Processor};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_wave-iso-worker");
 
+/// `WAVE_PLUGIN_WORKER_BIN` is process-global — tests that flip it must not
+/// overlap each other's spawns.
+static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn ctx() -> ProcessCtx {
     ProcessCtx { sample_rate: 48_000.0, bpm: 120.0, beat: 0.0, playing: true }
 }
@@ -24,11 +28,14 @@ fn until(deadline: Duration, what: &str, f: impl Fn() -> bool) {
 
 #[test]
 fn a_remote_effect_processes_dies_and_respawns() {
+    let _env = ENV_LOCK.lock().unwrap();
     // The spawn target is the test worker binary, not this test executable.
     std::env::set_var(wave_plugin_iso::WORKER_BIN_ENV, WORKER);
 
     let (mut proc, handle) = wave_plugin_iso::spawn_echo_effect(7, 48_000.0, 256).unwrap();
     let counters = handle.counters();
+    // the worker spawns on the supervisor thread — the add itself does not wait for it
+    until(Duration::from_secs(10), "the worker to come up", || handle.worker_pid().is_some());
     let first_pid = handle.worker_pid().unwrap();
 
     // The echo plugin halves its input — a real round-trip, not a stub.
@@ -66,4 +73,45 @@ fn a_remote_effect_processes_dies_and_respawns() {
     drop(proc);
     drop(handle);
     until(Duration::from_secs(10), "the worker to exit", || unsafe { libc::kill(pid as i32, 0) } != 0);
+}
+
+#[test]
+fn a_manual_restart_respawns_the_worker() {
+    let _env = ENV_LOCK.lock().unwrap();
+    std::env::set_var(wave_plugin_iso::WORKER_BIN_ENV, WORKER);
+
+    let (mut proc, handle) = wave_plugin_iso::spawn_echo_effect(11, 48_000.0, 256).unwrap();
+    let counters = handle.counters();
+    until(Duration::from_secs(10), "the worker to come up", || handle.worker_pid().is_some());
+    let first_pid = handle.worker_pid().unwrap();
+
+    handle.restart();
+    until(Duration::from_secs(10), "the worker to be replaced", || handle.worker_pid().is_some_and(|p| p != first_pid));
+    // a manual restart is no crash — the crash notice rides `died`
+    assert_eq!(counters.died.load(Relaxed), 0);
+    assert!(counters.restarts.load(Relaxed) >= 1);
+
+    let mut l = vec![0.8f32; 256];
+    let mut r = vec![-0.4f32; 256];
+    proc.process(&mut l, &mut r, &ctx());
+    assert!((l[0] - 0.4).abs() < 1e-7);
+}
+
+#[test]
+fn a_worker_that_cannot_start_is_retried_by_the_supervisor() {
+    let _env = ENV_LOCK.lock().unwrap();
+    // A worker that exits before the handshake: the add itself no longer
+    // fails — the slot is silent while the supervisor retries.
+    std::env::set_var(wave_plugin_iso::WORKER_BIN_ENV, "/bin/false");
+    let (mut proc, handle) = wave_plugin_iso::spawn_echo_effect(12, 48_000.0, 256).unwrap();
+    assert!(handle.worker_pid().is_none());
+
+    std::env::set_var(wave_plugin_iso::WORKER_BIN_ENV, WORKER);
+    handle.restart();
+    until(Duration::from_secs(15), "a worker to come up", || handle.worker_pid().is_some());
+
+    let mut l = vec![0.8f32; 256];
+    let mut r = vec![-0.4f32; 256];
+    proc.process(&mut l, &mut r, &ctx());
+    assert!((l[0] - 0.4).abs() < 1e-7);
 }

@@ -657,6 +657,25 @@ pub fn plugin_params(app: &dyn Host, fx: u64) -> Result<Vec<crate::plugins::Para
     app.plugins().params(fx)
 }
 
+/// Restart a process-isolated plugin's worker, with the project's plugins
+/// running live (see [`crate::plugins`]' `restart`).
+pub fn plugin_restart(app: &dyn Host, fx: u64) -> Result<(), String> {
+    app.ensure_live_plugins();
+    app.plugins().restart(fx)
+}
+
+/// The isolated worker's status for the plugin's diagnosis view (`isolated:
+/// false` for in-process plugins). Answers `plugin-status` clicks.
+pub fn plugin_status(app: &dyn Host, fx: u64) -> R<Value> {
+    app.ensure_live_plugins();
+    match app.plugins().iso_status(fx)? {
+        Some(s) => Ok(
+            json!({ "isolated": true, "alive": s.alive, "late": s.late, "died": s.died, "restarts": s.restarts, "lastError": s.last_error }),
+        ),
+        None => Ok(json!({ "isolated": false })),
+    }
+}
+
 /// Sets a hosted plugin parameter, with the project's plugins running live.
 pub fn plugin_set_param(app: &dyn Host, fx: u64, id: u32, value: f64) -> Result<(), String> {
     app.ensure_live_plugins();
