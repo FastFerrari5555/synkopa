@@ -3264,6 +3264,13 @@ impl Rt {
             self.late = 0;
             self.shed_blocks = (SHED_MUTE_S / period).ceil() as u32;
             self.shared.sheds.fetch_add(1, Relaxed);
+            // let go of everything sounding, as on a transport jump: a note held over the
+            // mute could only stick or keep burning the budget that just ran out. The song
+            // resumes where it was; its notes retrigger from the timeline
+            self.live.all_off();
+            self.voices.clear();
+            self.synths.stop_all();
+            self.plugs.stop_all();
         }
         if self.shed_blocks > 0 {
             self.shed_blocks -= 1;
@@ -5271,6 +5278,36 @@ mod shed_tests {
             rt.process(&mut l, &mut r, None);
         }
         assert_eq!(rt.shed_blocks, 0);
+        RT_SHED.store(false, Relaxed);
+    }
+
+    #[test]
+    fn a_shed_lets_go_of_every_sounding_note() {
+        let _g = SHED_LOCK.lock().unwrap();
+        struct Silent;
+        impl crate::processor::Instrument for Silent {
+            fn prepare(&mut self, _: f32, _: usize) {}
+            fn process(&mut self, _: &[crate::processor::InstEvent], l: &mut [f32], r: &mut [f32], _: &ProcessCtx) {
+                l.fill(0.0);
+                r.fill(0.0);
+            }
+        }
+        let mut rt = rt_with_shed(0);
+        rt.plugs.add(Box::new(PlugInst::new(7, Box::new(Silent), 128)));
+        let ctx = ProcessCtx { sample_rate: 48000.0, bpm: 120.0, beat: 0.0, playing: true };
+        {
+            let s = rt.plugs.get(7).unwrap();
+            s.note(0, 1_000_000, 60, 0.8, Dest::Insert(0), 1.0, 0.0);
+            s.process(128, &ctx, 1.0, 1.0, |_, _, _| {});
+            assert_eq!(s.sounding(), 1);
+        }
+        RT_SHED.store(true, Relaxed);
+        let (mut l, mut r) = (vec![0f32; 128], vec![0f32; 128]);
+        rt.process(&mut l, &mut r, None);
+        // the shed released it: the queued off reaches the plugin once it renders again
+        let s = rt.plugs.get(7).unwrap();
+        s.process(128, &ctx, 1.0, 1.0, |_, _, _| {});
+        assert_eq!(s.sounding(), 0);
         RT_SHED.store(false, Relaxed);
     }
 

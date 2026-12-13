@@ -199,12 +199,24 @@ impl PlugInst {
                 take += 1;
             }
             self.pending.drain(..take);
-            for e in &self.batch {
+            let mut bi = 0;
+            while bi < self.batch.len() {
+                let e = self.batch[bi];
                 match e.msg {
                     InstMsg::NoteOn { key, id, .. } => {
-                        if self.sounding.len() < self.sounding.capacity() {
-                            self.sounding.push((key, id));
+                        if self.sounding.len() == self.sounding.capacity() {
+                            // tracking is full: a note it does not know can never be let go —
+                            // steal the oldest like a synth steals a voice (its off joins this
+                            // chunk; if the batch is also full it waits in `pending`)
+                            let (key, id) = self.sounding.remove(0);
+                            let off = InstMsg::NoteOff { key, id };
+                            if self.batch.len() < self.batch.capacity() {
+                                self.batch.push(InstEvent { offset: e.offset, msg: off });
+                            } else {
+                                self.push(self.now + u64::from(e.offset), off);
+                            }
                         }
+                        self.sounding.push((key, id));
                     }
                     InstMsg::NoteOff { id, .. } => {
                         if let Some(i) = self.sounding.iter().position(|s| s.1 == id) {
@@ -213,6 +225,7 @@ impl PlugInst {
                     }
                     _ => {}
                 }
+                bi += 1;
             }
             let beat = ctx.beat + done as f64 / f64::from(ctx.sample_rate.max(1.0)) * ctx.bpm / 60.0;
             let c = ProcessCtx { beat, ..*ctx };
@@ -514,5 +527,28 @@ mod tests {
         }
         assert_eq!(p.pending.len(), PENDING);
         assert_eq!(p.pending.capacity(), PENDING);
+    }
+
+    #[test]
+    fn the_oldest_sounding_note_is_stolen_when_tracking_fills() {
+        let (mut p, log) = probe(64);
+        // SOUNDING simultaneous notes, all still held (their offs are minutes away)
+        for i in 0..SOUNDING {
+            p.note(0, 60_000_000, (i % 128) as u8, 0.8, Dest::Insert(0), 1.0, 0.0);
+        }
+        p.process(64, &ctx(), 1.0, 1.0, |_, _, _| {});
+        assert_eq!(p.sounding.len(), SOUNDING);
+        // one more: the oldest is let go in the same chunk, tracking stays within its bound
+        p.note(0, 60_000_000, 10, 0.8, Dest::Insert(0), 1.0, 0.0);
+        p.process(64, &ctx(), 1.0, 1.0, |_, _, _| {});
+        assert_eq!(p.sounding.len(), SOUNDING);
+        let offs = |log: &Log| log.lock().iter().filter(|(_, e)| matches!(e.msg, InstMsg::NoteOff { .. })).count();
+        assert_eq!(offs(&log), 1);
+        // and panic still reaches every note: stop_all off-loads all SOUNDING of them
+        p.stop_all();
+        let before = log.lock().len();
+        p.process(64, &ctx(), 1.0, 1.0, |_, _, _| {});
+        assert_eq!(log.lock()[before..].iter().filter(|(_, e)| matches!(e.msg, InstMsg::NoteOff { .. })).count(), SOUNDING);
+        assert!(p.sounding.is_empty());
     }
 }
