@@ -1,12 +1,13 @@
 //! The shared-memory region itself: a `memfd` mapped read/write in both
 //! processes. The host creates it and passes the descriptor number to the
 //! child in `WAVE_PLUGIN_SHM_FD` (`memfd_create` without `MFD_CLOEXEC`, so the
-//! fd survives `exec`).
+//! fd survives `exec`). Linux only — every other platform reports
+//! `Unsupported` and `spawn_*` fails closed into in-process hosting.
 
 use std::io;
 
-/// A mapped `memfd`. Owns the mapping and (for [`Region::from_fd`]) shares the
-/// file descriptor's lifetime: both sides may close their fd once mapped.
+/// A mapped `memfd`. Owns the mapping and the file descriptor's lifetime: both
+/// sides may close their fd once mapped (Linux `mmap` keeps the region).
 pub struct Region {
     ptr: *mut u8,
     len: usize,
@@ -17,6 +18,7 @@ pub struct Region {
 unsafe impl Send for Region {}
 unsafe impl Sync for Region {}
 
+#[cfg(target_os = "linux")]
 impl Region {
     /// A fresh zeroed region of `len` bytes.
     pub fn create(len: usize) -> io::Result<Region> {
@@ -51,7 +53,24 @@ impl Region {
         }
         Ok(Region { ptr: ptr.cast(), len, fd })
     }
+}
 
+#[cfg(not(target_os = "linux"))]
+impl Region {
+    pub fn create(_len: usize) -> io::Result<Region> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "plugin process isolation is Linux-only in this build"))
+    }
+
+    pub fn from_fd(fd: i32, _len: usize) -> io::Result<Region> {
+        if cfg!(unix) {
+            // SAFETY: the caller handed us a real descriptor; close our copy.
+            unsafe { libc::close(fd) };
+        }
+        Err(io::Error::new(io::ErrorKind::Unsupported, "plugin process isolation is Linux-only in this build"))
+    }
+}
+
+impl Region {
     /// The fd to hand the child.
     pub fn fd(&self) -> i32 {
         self.fd
@@ -80,6 +99,7 @@ impl Region {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Drop for Region {
     fn drop(&mut self) {
         // SAFETY: `ptr`/`len` come from our own mmap; `fd` is ours.

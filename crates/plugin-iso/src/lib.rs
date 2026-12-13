@@ -22,35 +22,20 @@
 //! Prototype limits: the worker DSP thread spin-waits (burns a core per
 //! instance); the editor is a standalone window owned by the worker process;
 //! `swap_data` and `wet_tap` are not bridged; offline renders stay in-process.
+//! On non-Linux platforms `Region::create` fails and `enabled()` is false, so
+//! every `spawn_*` falls back to an error and the app hosts in-process.
 
 pub mod proto;
 pub mod ring;
-
-#[cfg(target_os = "linux")]
-mod host;
-#[cfg(target_os = "linux")]
 pub mod shm;
-#[cfg(target_os = "linux")]
+
+mod host;
 mod worker;
 
-#[cfg(target_os = "linux")]
 pub use host::{
     enabled, spawn_echo_effect, spawn_effect, spawn_instrument, total_stats, IsoCounters, IsoStats, RemoteHandle, RemoteInstrument,
     RemoteProcessor, SHM_FD_ENV, TOGGLE_ENV, WORKER_BIN_ENV, WORKER_ENV,
 };
-#[cfg(target_os = "linux")]
 pub use worker::run_worker_if_requested;
 
 pub use proto::MAX_BLOCK;
-
-/// Non-Linux: process isolation is compiled out — hosting stays in-process.
-#[cfg(not(target_os = "linux"))]
-pub fn enabled() -> bool {
-    false
-}
-
-/// Non-Linux: nothing is spawned as a worker (and nothing asks to be one).
-#[cfg(not(target_os = "linux"))]
-pub fn run_worker_if_requested() -> bool {
-    false
-}

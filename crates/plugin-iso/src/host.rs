@@ -36,7 +36,7 @@ pub const TOGGLE_ENV: &str = "SYNKOPA_PLUGIN_ISO";
 /// Process isolation is on (Linux only; `SYNKOPA_PLUGIN_ISO=1`).
 pub fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os(TOGGLE_ENV).is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| cfg!(target_os = "linux") && std::env::var_os(TOGGLE_ENV).is_some_and(|v| v == "1"))
 }
 
 /// Bounded spin on `done_seq`: this fraction of the block's real-time period,
@@ -386,16 +386,15 @@ fn supervise(weak: Weak<RemoteShared>) {
         }
         let link = shared.link.lock().clone();
         let Some(link) = link else { continue };
-        if link.is_dead() {
-            continue; // already handled below on the pass that latched it
-        }
         let exited = matches!(link.child.lock().try_wait(), Ok(Some(_)) | Err(_));
         let hb = link.shm().header.heartbeat.load(Acquire);
         if hb != last_hb {
             last_hb = hb;
             moved_at = Instant::now();
         }
-        if !(exited || moved_at.elapsed() > HEARTBEAT_STALE) {
+        // `is_dead` catches a latch that did not come from this loop (a test
+        // kill, another thread's `kill`): it needs the respawn just the same.
+        if !(link.is_dead() || exited || moved_at.elapsed() > HEARTBEAT_STALE) {
             // healthy: checkpoint the state every so often for the respawn
             if Instant::now() >= checkpoint_at
                 && shared.request(&link, ctrl_op::GET_STATE, &[]).map(|b| *shared.last_state.lock() = b).is_ok()
@@ -427,6 +426,10 @@ fn supervise(weak: Weak<RemoteShared>) {
                     std::thread::sleep(Duration::from_secs(1));
                 }
             }
+        }
+        if tries >= RESPAWN_TRIES {
+            log::error!("plugin-iso: giving up on {} — it stays silent", shared.spec.name);
+            return;
         }
         (last_hb, moved_at) = (0, Instant::now());
     }
