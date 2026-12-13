@@ -458,18 +458,20 @@ fn supervise(weak: Weak<RemoteShared>) {
             shared.counters.last_id.store(shared.id, Relaxed);
         }
         let state = shared.last_state.lock().clone();
-        // the lock is held across the respawn: the audio thread only try-locks
-        // (and would get silence from the dead link anyway)
-        let mut guard = shared.link.lock();
+        // Spawn WITHOUT holding `link`: `spawn_link` can take the full
+        // SPAWN_TIMEOUT per try, and every ctrl op and status call takes the
+        // same lock — a slow worker (a Wine host's boot) must not stall them.
+        // Meanwhile the dead link filters out of `live_link`, so those calls
+        // see "no worker" instead of queueing behind the spawn.
+        let mut spawned = None;
         while tries < RESPAWN_TRIES {
+            if shared.shutdown.load(Relaxed) {
+                return;
+            }
             tries += 1;
             match spawn_link(&shared.spec, &state) {
                 Ok(new_link) => {
-                    *guard = Some(new_link);
-                    shared.counters.restarts.fetch_add(1, Relaxed);
-                    shared.last_error.lock().clear();
-                    tries = 0;
-                    log::warn!("plugin-iso: {}'s worker is up (start #{})", shared.spec.name, shared.counters.restarts.load(Relaxed));
+                    spawned = Some(new_link);
                     break;
                 }
                 Err(e) => {
@@ -479,7 +481,7 @@ fn supervise(weak: Weak<RemoteShared>) {
                 }
             }
         }
-        if tries >= RESPAWN_TRIES {
+        let Some(new_link) = spawned else {
             log::error!(
                 "plugin-iso: giving up on {} for now — it stays silent; a plugin restart or the next retry revives it",
                 shared.spec.name
@@ -487,6 +489,33 @@ fn supervise(weak: Weak<RemoteShared>) {
             tries = 0;
             retry_at = Instant::now() + GIVEUP_RETRY;
             continue;
+        };
+        {
+            // The shutdown check sits inside the lock: `shutdown` sets the flag
+            // before taking `link`, so a flag seen here means it is about to
+            // take the worker out — kill ours rather than orphan it.
+            let mut guard = shared.link.lock();
+            if shared.shutdown.load(Relaxed) {
+                drop(guard);
+                new_link.kill();
+                return;
+            }
+            *guard = Some(new_link);
+        }
+        // A restart poked while this spawn was in flight is answered by the
+        // worker just installed — swallow its generation.
+        last_gen = shared.restart_gen.load(Relaxed);
+        // `restarts` counts respawns of a worker that had been up — the first
+        // spawn is no restart (and the diag view says so).
+        if link.is_some() {
+            shared.counters.restarts.fetch_add(1, Relaxed);
+        }
+        shared.last_error.lock().clear();
+        tries = 0;
+        if link.is_some() {
+            log::warn!("plugin-iso: {} was restarted (its process died)", shared.spec.name);
+        } else {
+            log::warn!("plugin-iso: {}'s worker is up", shared.spec.name);
         }
         (last_hb, moved_at) = (0, Instant::now());
     }
@@ -759,10 +788,12 @@ impl RemoteHandle {
         self.shared.restart_gen.fetch_add(1, Relaxed);
     }
     /// Snapshot for the diagnosis view: is a worker answering, the counters,
-    /// and the last spawn failure the supervisor saw.
+    /// and the last spawn failure the supervisor saw. `alive` uses the
+    /// non-blocking look — a locked `link` means a spawn is in flight, which
+    /// is "no worker answering" for this purpose.
     pub fn status(&self) -> IsoStatus {
         IsoStatus {
-            alive: self.shared.live_link().is_some(),
+            alive: self.shared.live_link_rt().is_some(),
             late: self.shared.counters.late.load(Relaxed),
             died: self.shared.counters.died.load(Relaxed),
             restarts: self.shared.counters.restarts.load(Relaxed),

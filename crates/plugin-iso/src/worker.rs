@@ -124,19 +124,26 @@ fn worker_main() -> i32 {
     let poll = wave_plugin_windows::event_loop::PollLoop::new();
     wave_plugin_windows::event_loop::install(poll.clone());
 
-    let hosted = match instantiate(spec, &state) {
-        Ok(h) => h,
-        Err(e) => {
-            fail(shm, &format!("{name}: {e}"));
-            return 2;
-        }
-    };
-    unsafe { &*shm }.header.flags.fetch_or(FLAG_READY, Release);
+    // This thread plays the plugin's "main thread" — mark it so: CLAP's
+    // `on_main_thread` keys on that flag, and without it `instantiate` and
+    // every ctrl op post a job to `tx` then wait for a drain that only starts
+    // in `ctrl_loop` — a self-deadlock. (VST3 tracks the UI thread by id and
+    // already runs inline here.)
+    wave_clap::in_main_thread(|| {
+        let hosted = match instantiate(spec, &state) {
+            Ok(h) => h,
+            Err(e) => {
+                fail(shm, &format!("{name}: {e}"));
+                return 2;
+            }
+        };
+        unsafe { &*shm }.header.flags.fetch_or(FLAG_READY, Release);
 
-    // The DSP thread owns the processor; this thread keeps the handle.
-    let shm_r = unsafe { &mut *shm };
-    std::thread::Builder::new().name("plugin-iso-dsp".into()).spawn(move || dsp_loop(shm_r, hosted.0)).expect("spawn dsp thread");
-    ctrl_loop(shm, hosted.1, rx, &poll, parent)
+        // The DSP thread owns the processor; this thread keeps the handle.
+        let shm_r = unsafe { &mut *shm };
+        std::thread::Builder::new().name("plugin-iso-dsp".into()).spawn(move || dsp_loop(shm_r, hosted.0)).expect("spawn dsp thread");
+        ctrl_loop(shm, hosted.1, rx, &poll, parent)
+    })
 }
 
 /// Instantiation failed: tell the host (via `state`) and mark the header.

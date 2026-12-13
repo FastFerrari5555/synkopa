@@ -29,6 +29,22 @@ pub fn set_main_thread_executor(post: impl Fn(MainThreadJob) + Send + Sync + 'st
     EXECUTOR.set(Box::new(post)).is_ok()
 }
 
+/// Mark the current thread as the main thread for the duration of `f`: inside it,
+/// [`on_main_thread`] runs inline. A host whose UI thread is not the thread the
+/// plugin's callbacks reach (the plugin-iso worker's `ctrl_loop` thread) wraps its
+/// service loop in this.
+pub fn in_main_thread<R>(f: impl FnOnce() -> R) -> R {
+    let prev = ON_MAIN.with(|c| c.replace(true));
+    struct Guard(bool);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            ON_MAIN.with(|c| c.set(self.0));
+        }
+    }
+    let _g = Guard(prev);
+    f()
+}
+
 /// Mark the current thread as the audio thread for the duration of `f` (used by
 /// `clap_host_thread_check::is_audio_thread`).
 pub(crate) fn in_audio_thread<R>(f: impl FnOnce() -> R) -> R {

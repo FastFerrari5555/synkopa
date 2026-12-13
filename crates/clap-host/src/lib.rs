@@ -21,7 +21,7 @@ pub mod sys;
 
 pub use effect::{instantiate, instantiate_instrument, ClapEffect, ClapHandle, ClapInstrument, ParamInfo, MAX_STATE_BYTES};
 pub use error::ClapError;
-pub use main_thread::{on_main_thread, set_main_thread_executor, MainThreadJob};
+pub use main_thread::{in_main_thread, on_main_thread, set_main_thread_executor, MainThreadJob};
 pub use scan::{
     block_module, default_search_paths, fingerprint_path, run_scan_worker_if_requested, scan, scan_both, scan_instruments, scan_inventory,
     worker_handler, PluginInfo,
