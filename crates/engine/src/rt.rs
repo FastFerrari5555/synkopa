@@ -60,8 +60,10 @@ const LATE_SHED: u32 = 32;
 /// `SIGXCPU`'s default disposition core-dumps the whole process when a realtime thread burns
 /// its continuous CPU budget without blocking. Flag the shed state instead: the running
 /// callback notices, the next callbacks output silence, the thread goes back to blocking.
+/// Install the `SIGXCPU` shed flag handler. Called for the engine's realtime
+/// thread; a `wave-plugin-iso` worker installs it on its DSP thread too.
 #[cfg(target_os = "linux")]
-fn install_shed_handler() {
+pub fn install_shed_handler() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| unsafe {
         let mut sa: libc::sigaction = std::mem::zeroed();
@@ -78,7 +80,7 @@ extern "C" fn shed_sigxcpu(_sig: i32) {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn install_shed_handler() {}
+pub fn install_shed_handler() {}
 
 // ------------------------------------------------------------------ shared state
 

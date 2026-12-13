@@ -29,6 +29,7 @@ members = [
     "crates/loop-sketchpad",
     "crates/video",
     "crates/voice",
+    "crates/plugin-iso",
     # the vendored automation bridge: a member so its handshake regression test runs in CI
     "crates/vendor/mcp-bridge",
 ]
@@ -81,6 +82,7 @@ wave-game = { path = "crates/game" }
 wave-midi-in = { path = "crates/midi-in" }
 wave-stretch = { path = "crates/stretch" }
 wave-video = { path = "crates/video" }
+wave-plugin-iso = { path = "crates/plugin-iso" }
 
 [profile.dev]
 opt-level = 1           # DSP in debug is unusably slow otherwise

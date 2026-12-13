@@ -6367,6 +6367,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "wave-plugin-iso"
+version = "0.4.0"
+dependencies = [
+ "libc",
+ "log",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "wave-clap",
+ "wave-engine",
+ "wave-lv2",
+ "wave-plugin-windows",
+ "wave-vst3",
+]
+
+[[package]]
 name = "wave-plugin-scan"
 version = "0.4.0"
 dependencies = [

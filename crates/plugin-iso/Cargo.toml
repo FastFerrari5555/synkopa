@@ -1,0 +1,27 @@
+[package]
+name = "wave-plugin-iso"
+description = "Process isolation for hosted plugins: each VST3/CLAP/LV2 instance runs in a child process the audio thread talks to over shared memory."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+# The worker entry point for tests and for a packaging that does not re-exec the
+# app binary (`WAVE_PLUGIN_WORKER_BIN` overrides the spawn target).
+name = "wave-iso-worker"
+path = "src/bin/wave-iso-worker.rs"
+
+[dependencies]
+wave-engine.workspace = true
+wave-vst3 = { path = "../vst3-host" }
+wave-clap = { path = "../clap-host" }
+wave-plugin-windows = { path = "../plugin-windows" }
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wave-lv2 = { path = "../lv2-host" }
