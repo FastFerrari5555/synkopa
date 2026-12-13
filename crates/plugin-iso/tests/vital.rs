@@ -81,3 +81,57 @@ fn open_pad_sampler_spawns() {
     std::thread::sleep(std::time::Duration::from_secs(2));
     eprintln!("is_editor_open: {:?} close: {:?}", handle.is_editor_open(), handle.close_editor());
 }
+
+/// Open Pad Sampler with a saved kit (a clap on pad note 48): a note-on in the
+/// kit's range must render audio through the worker's event path.
+#[test]
+fn open_pad_sampler_plays_notes() {
+    use wave_engine::{InstEvent, InstMsg, Instrument, ProcessCtx};
+    std::env::set_var(wave_plugin_iso::WORKER_BIN_ENV, WORKER);
+    let path = std::path::PathBuf::from(std::env::var("HOME").unwrap()).join(".vst3/OpenPadSampler.vst3");
+    let state = base64::engine::Engine::decode(&base64::engine::general_purpose::STANDARD, include_str!("ops_kit.b64").trim()).unwrap();
+    let p = PluginRef {
+        format: PluginRef::VST3.into(),
+        path: path.to_string_lossy().into(),
+        cid: "48616D656C61746F697265506164735F".into(),
+        name: "Open Pad Sampler".into(),
+        vendor: "hamelatoire".into(),
+        state: None,
+    };
+    let (mut inst, handle) = wave_plugin_iso::spawn_instrument(11, &p, &path.to_string_lossy(), Some(&state), 48_000.0, 512, false)
+        .expect("Open Pad Sampler worker should answer");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while handle.worker_pid().is_none() {
+        assert!(std::time::Instant::now() < end, "timed out waiting for the worker");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let ctx = ProcessCtx { sample_rate: 48_000.0, bpm: 120.0, beat: 0.0, playing: true };
+    let note = |offset| InstEvent { offset, msg: InstMsg::NoteOn { key: 48, vel: 1.0, id: 1, tuning: 0.0 } };
+    let (mut l, mut r) = (vec![0.0f32; 512], vec![0.0f32; 512]);
+    // A few silent blocks so the restore settles, then the note.
+    for _ in 0..3 {
+        inst.process(&[], &mut l, &mut r, &ctx);
+    }
+    let mut peak = 0.0f32;
+    for i in 0..10 {
+        inst.process(&[note(i * 512)], &mut l, &mut r, &ctx);
+        peak = peak.max(l.iter().chain(&r).copied().fold(0.0, f32::max));
+    }
+    eprintln!("isolated peak after note-ons: {peak}");
+
+    // The same plugin + state + notes in-process (no executor → plugin calls
+    // run inline): the iso transport and the VST3 instrument path must agree.
+    let (mut direct, _h) = wave_vst3::instantiate_instrument(&path.to_string_lossy(), &p.cid, Some(&state), 48_000.0, 512, false)
+        .expect("in-process instantiate");
+    for _ in 0..3 {
+        direct.process(&[], &mut l, &mut r, &ctx);
+    }
+    let mut dpeak = 0.0f32;
+    for i in 0..10 {
+        direct.process(&[note(i * 512)], &mut l, &mut r, &ctx);
+        dpeak = dpeak.max(l.iter().chain(&r).copied().fold(0.0, f32::max));
+    }
+    eprintln!("in-process peak after note-ons: {dpeak}");
+    assert!(peak > 0.0, "no audio after note-ons to a loaded pad");
+    assert!(dpeak > 0.0, "in-process: no audio after note-ons to a loaded pad");
+}
