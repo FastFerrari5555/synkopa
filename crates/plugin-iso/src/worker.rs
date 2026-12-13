@@ -38,6 +38,23 @@ enum HostedHandle {
     Echo,
 }
 
+/// The parent's audio-thread promotion may have self-capped `RLIMIT_RTTIME`
+/// (the rtkit path in audio-thread-priority arms a one-quantum fuse before the
+/// dbus call); the cap is inherited and a bridged plugin's own RT threads —
+/// a Wine host's in particular — can burn it during init and get SIGKILLed.
+/// Raising the soft limit to the hard limit is unprivileged and keeps the
+/// outer bound rtkit imposed.
+fn raise_rttime() {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        let mut lim = std::mem::zeroed::<libc::rlimit>();
+        if libc::getrlimit(libc::RLIMIT_RTTIME, &mut lim) == 0 && lim.rlim_cur < lim.rlim_max {
+            lim.rlim_cur = lim.rlim_max;
+            libc::setrlimit(libc::RLIMIT_RTTIME, &lim);
+        }
+    }
+}
+
 /// **Call at the top of `main`**, before anything plugin- or window-shaped:
 /// when this process is a plugin worker it never returns.
 pub fn run_worker_if_requested() -> bool {
@@ -48,6 +65,7 @@ pub fn run_worker_if_requested() -> bool {
 }
 
 fn worker_main() -> i32 {
+    raise_rttime();
     let Some(fd) = std::env::var(crate::host::SHM_FD_ENV).ok().and_then(|s| s.parse::<i32>().ok()) else {
         eprintln!("plugin-iso worker: no shared-memory fd");
         return 2;
