@@ -2156,6 +2156,22 @@ async fn plugin_editor_show(app: St<'_>, handle: AppHandle, fx_id: u64, visible:
     plugin_header::editor_show(&handle, fx_id, visible, x.zip(y))
 }
 
+/// Flip the plugin window of `fx_id` to its settings view (`true`) or back (`false`):
+/// the window collapses to its header and the UI docks a settings panel at `rect`
+/// (logical client coordinates). `null` when the window cannot flip — the UI uses
+/// its own window flip then.
+#[tauri::command]
+async fn plugin_editor_flip(app: St<'_>, handle: AppHandle, fx_id: u64, flipped: bool) -> R<Option<Value>> {
+    if let Some(r) = app.plugins.remote_handle(fx_id) {
+        let Some((x, y, w, h)) = r.set_flipped(fx_id, flipped)? else { return Ok(None) };
+        let Some(main) = plugin_header::on_ui(&handle, plugin_header::MainArea::of)? else {
+            return Err("no main window".into());
+        };
+        return Ok(Some(json!({ "rect": main.to_logical(x, y, w, h), "view": { "w": main.w, "h": main.h } })));
+    }
+    plugin_header::editor_flip(&handle, fx_id, flipped)
+}
+
 /// The plugins that were loaded when the last session ended without exiting: the UI asks
 /// once at start, and offers to keep them out of future scans.
 /// The project Synkopa closed on while opening it last time (it was not reopened at start), if
@@ -2682,6 +2698,7 @@ pub fn run(project_arg: Option<&str>) {
             plugin_header_state,
             plugin_editor_rect,
             plugin_editor_show,
+            plugin_editor_flip,
             plugin_typing_keys,
             plugin_crash_suspects,
             opening_crash,
@@ -2902,6 +2919,21 @@ fn start_app(tapp: &mut tauri::App, boot: Arc<boot::Boot>, reopen_last: bool) {
             let _ = w.set_focus();
         }
         let _ = sh.emit("plugin-settings", json!({ "id": id }));
+    }));
+    // the plugin-view icon in a plugin window's header: back to the plugin from
+    // the settings view (the UI unflips it)
+    let pv = tapp.handle().clone();
+    plugin_windows.set_plugin_view_handler(std::rc::Rc::new(move |id| {
+        let _ = pv.emit("plugin-view", json!({ "id": id }));
+    }));
+    // a flipped window moved: its docked settings panel follows the header
+    let mv = tapp.handle().clone();
+    plugin_windows.set_moved_handler(std::rc::Rc::new(move |id, x, y, w, h| {
+        let main = plugin_header::MainArea::of(&mv);
+        let _ = mv.emit(
+            "plugin-move",
+            json!({ "id": id, "rect": main.map(|m| m.to_logical(x, y, w, h)), "view": main.map(|m| json!({ "w": m.w, "h": m.h })) }),
+        );
     }));
     // the pin in a plugin window's header: the UI keeps the per-plugin choice for next time
     let ph = tapp.handle().clone();

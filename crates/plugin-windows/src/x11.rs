@@ -116,6 +116,10 @@ struct Win {
     /// embedded inside it (`embedded`), else the root window (a floating window).
     parent: XWindow,
     embedded: bool,
+    /// Flipped to Synkopa's settings view: the frame is collapsed to its header,
+    /// `embed` and the borders are unmapped, and `saved` holds the full size.
+    flipped: Cell<bool>,
+    saved: Cell<(u32, u32)>,
 }
 
 /// A move/resize the window manager cannot do — an embedded (child) window's
@@ -454,6 +458,8 @@ fn make_window(
         client: Cell::new(x11rb::NONE),
         parent,
         embedded,
+        flipped: Cell::new(false),
+        saved: Cell::new((fw, fh)),
     });
     w.state.embed.set(embed as isize);
     set_size_hints(c, &w, Some(size));
@@ -516,6 +522,55 @@ pub(crate) fn move_window(frame: isize, x: i32, y: i32) {
         let _ = c.conn.configure_window(w.frame, &ConfigureWindowAux::new().x(x).y(y));
         let _ = c.conn.flush();
     });
+}
+
+/// Where the app's settings panel docks while flipped: the rect the plugin's
+/// area covers (the `embed` child's rect in screen device pixels).
+fn body_rect(c: &Conn, w: &Win) -> Option<(i32, i32, i32, i32)> {
+    let at = c.conn.translate_coordinates(w.embed, c.root, 0, 0).ok()?.reply().ok()?;
+    let g = c.conn.get_geometry(w.embed).ok()?.reply().ok()?;
+    Some((i32::from(at.dst_x), i32::from(at.dst_y), i32::from(g.width), i32::from(g.height)))
+}
+
+/// Flip (`true`) or restore (`false`) the settings view: the frame collapses to
+/// its header while the app's panel covers the plugin's place — the header's
+/// gear lights and its plugin icon clicks back. Only embedded windows flip (a
+/// floating window can dock nothing); answers where the panel goes.
+pub(crate) fn set_flipped(frame: isize, on: bool) -> Option<(i32, i32, i32, i32)> {
+    with_win(frame, |c, w| {
+        if !w.embedded {
+            return None;
+        }
+        if w.flipped.get() != on {
+            let x = &c.conn;
+            let hh = header_height(c);
+            w.flipped.set(on);
+            w.state.header.borrow_mut().flipped = on;
+            if on {
+                w.saved.set(w.size.get());
+                let _ = x.unmap_window(w.embed);
+                for b in &w.borders {
+                    let _ = x.unmap_window(*b);
+                }
+                let (fw, _) = w.size.get();
+                let _ = x.configure_window(w.frame, &ConfigureWindowAux::new().height(hh));
+                w.size.set((fw, hh));
+            } else {
+                let (fw, sh) = (w.size.get().0, w.saved.get().1);
+                let _ = x.configure_window(w.frame, &ConfigureWindowAux::new().height(sh));
+                w.size.set((fw, sh));
+                layout(c, w);
+                let _ = x.map_window(w.embed);
+                for b in &w.borders {
+                    let _ = x.map_window(*b);
+                }
+            }
+            paint(c, w);
+            let _ = x.flush();
+        }
+        body_rect(c, w)
+    })
+    .flatten()
 }
 
 /// The window on the screen: (x, y, width, height).
@@ -629,6 +684,13 @@ pub(crate) fn client_size(id: WindowId, frame: isize) -> Result<WindowSize, Wind
 pub(crate) fn set_client_size(id: WindowId, frame: isize, size: WindowSize) -> Result<(), WindowError> {
     with_win(frame, |c, w| {
         let (fw, fh) = frame_size(c, size, w.border.get());
+        if w.flipped.get() {
+            // the frame stays header-only while the settings view is up: the new
+            // size waits as the restore size
+            let (cur, _) = w.saved.get();
+            w.saved.set((cur.max(fw), fh));
+            return Ok(());
+        }
         set_size_hints(c, w, Some(size));
         c.conn.configure_window(w.frame, &ConfigureWindowAux::new().width(fw).height(fh)).map_err(|e| WindowError::X11 {
             id,
@@ -731,7 +793,7 @@ fn map_if_wanted(c: &Conn, client: XWindow) {
 /// Where a press resizes from: the header's top pixels (`which` = `None`) or a border strip
 /// (`Some(0)` left, `Some(1)` right, `Some(2)` bottom); (`x`, `y`) in frame coordinates.
 fn resize_edge(w: &Win, which: Option<usize>, x: i32, y: i32) -> Option<u32> {
-    if !w.state.resizable {
+    if !w.state.resizable || w.flipped.get() {
         return None;
     }
     let (fw, fh) = w.size.get();
@@ -865,9 +927,15 @@ fn dispatch(c: &Rc<Conn>, event: Event) {
         Event::ConfigureNotify(e) => {
             if let Some(w) = win(c, e.window as isize) {
                 let size = (u32::from(e.width), u32::from(e.height));
-                if size != w.size.get() {
+                if size != w.size.get() && !w.flipped.get() {
                     w.size.set(size);
                     layout(c, &w);
+                }
+                if w.flipped.get() {
+                    // the docked settings panel follows the header's moves
+                    if let Some(r) = body_rect(c, &w) {
+                        crate::service::moved(w.state.tag, r);
+                    }
                 }
             }
         }

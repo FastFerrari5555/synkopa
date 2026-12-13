@@ -37,7 +37,7 @@ import { ICONS } from '../ui/icons';
 import { prefs, setPref } from '../state/prefs';
 
 /** The channel window's page: its instrument, or its Functions (FL's Miscellaneous settings). */
-const [chPage, setChPage] = createSignal<'inst' | 'func'>('inst');
+export const [chPage, setChPage] = createSignal<'inst' | 'func'>('inst');
 
 /** Shows the instrument page of the channel window (Locate: a control on it must be visible). */
 export function showInstrumentPage(): void {

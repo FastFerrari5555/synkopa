@@ -321,6 +321,12 @@ pub(crate) fn outer_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
     (unsafe { GetWindowRect(hwnd as HWND, &mut r) } != 0).then_some((r.left, r.top, r.right - r.left, r.bottom - r.top))
 }
 
+/// A floating window cannot dock the app's settings panel (X11 embedding only,
+/// for now): the app flips its own window instead.
+pub(crate) fn set_flipped(_hwnd: isize, _on: bool) -> Option<(i32, i32, i32, i32)> {
+    None
+}
+
 /// The owner's tag of one of this module's windows.
 pub(crate) fn tag_of(hwnd: isize) -> Option<u64> {
     if !alive(hwnd) {

@@ -24,6 +24,7 @@ let A: typeof import('./actions');
 let store: typeof import('./store');
 let ui: typeof import('./ui');
 let pw: typeof import('./pluginWindows');
+let ph: typeof import('./pluginHeader');
 let edit: typeof import('./edit');
 const sync = () => syncEngine(mock, store, edit);
 
@@ -37,6 +38,7 @@ beforeEach(async () => {
   store = await import('./store');
   ui = await import('./ui');
   pw = await import('./pluginWindows');
+  ph = await import('./pluginHeader');
   await sync();
 });
 
@@ -53,15 +55,16 @@ describe('plugin windows (FL wrapper)', () => {
     expect(mock.editorLabel(fx.id)).toEqual({ title: 'Vitalium', subtitle: `VST3 · ${store.insName(m)}` });
     expect(pw.editorOpen(fx.id)).toBe(true);
     expect(ui.U.plugs.some(p => p.fxId === fx.id)).toBe(false);
-    // the gear: Synkopa's window for it takes the plugin window's place (that one stays above
-    // the app and would hide it); "Show plugin window" brings it back
+    // the gear: the window flips in place — collapses to its header with Synkopa's settings
+    // panel docked under it — instead of a separate window (it stays above the app); the
+    // header's plugin-view icon flips it back
     A.plugSettings(fx.id); // what App does on the header gear's `plugin-settings`
-    await vi.waitFor(() => expect(ui.U.plugs.some(p => p.fxId === fx.id)).toBe(true));
-    await vi.waitFor(() => expect(pw.editorOpen(fx.id)).toBe(false));
-    expect(mock.editorLabel(fx.id)).toBeUndefined();
-    await pw.openEditor(fx.id);
+    await vi.waitFor(() => expect(ph.tabRect(fx.id)).toBeTruthy());
     expect(pw.editorOpen(fx.id)).toBe(true);
-    expect(ui.U.plugs.some(p => p.fxId === fx.id)).toBe(true);
+    expect(ui.U.plugs.some(p => p.fxId === fx.id)).toBe(false);
+    ph.onPluginView({ id: fx.id });
+    await vi.waitFor(() => expect(ph.tabRect(fx.id)).toBeUndefined());
+    expect(pw.editorOpen(fx.id)).toBe(true);
   });
 
   it('a second click closes the plugin window; one closed with its own X is noticed', async () => {

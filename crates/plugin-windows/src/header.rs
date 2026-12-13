@@ -62,7 +62,11 @@ const BOX_PX: f32 = 12.0;
 pub enum Part {
     /// Moves the window.
     Drag,
-    /// Opens Synkopa's settings for this plugin.
+    /// The plugin view's tab: back to the plugin's own interface when the window
+    /// is flipped to the settings view (lit while the plugin is shown).
+    Plugin,
+    /// The settings view's tab: Synkopa's settings for this plugin (lit while the
+    /// window is flipped to them).
     Settings,
     /// Pins the window on top of the app's (a plugin the user tweaks while the
     /// arrangement plays stays in sight).
@@ -168,6 +172,9 @@ pub struct Header {
     pub pressed: Option<Part>,
     /// Whether the window is pinned on top of the app's: the pin is lit.
     pub pinned: bool,
+    /// Whether the window is flipped to Synkopa's settings view: the gear is lit
+    /// and the plugin-view icon clicks back (the plugin icon is lit otherwise).
+    pub flipped: bool,
     /// The window's tag: the keyboard button is lit while [`crate::keys::keys_to_plugin`].
     pub tag: u64,
     /// Whether the keyboard button is drawn (and hit) at all ([`KEYS_BUTTON`]).
@@ -219,10 +226,11 @@ impl Header {
         let mut parts = vec![
             (Part::Close, right - bw, right),
             (Part::Settings, right - 2 * bw, right - bw),
-            (Part::Pin, right - 3 * bw, right - 2 * bw),
+            (Part::Plugin, right - 3 * bw, right - 2 * bw),
+            (Part::Pin, right - 4 * bw, right - 3 * bw),
         ];
         if self.keys_button {
-            parts.push((Part::Keys, right - 4 * bw, right - 3 * bw));
+            parts.push((Part::Keys, right - 5 * bw, right - 4 * bw));
         }
         let buttons = parts.iter().map(|p| p.1).min().unwrap_or(right);
         let mut title_end = buttons - px(PAD);
@@ -235,7 +243,9 @@ impl Header {
                     w.push((Part::Led, px(LED_W)));
                 }
                 for k in &strip.knobs {
-                    w.push((Part::Knob(k.ctl), px(if compact { KNOB_COMPACT_W } else { KNOB_W })));
+                    // a long label (TRANSPOSE vs PAN) widens its cell rather than cropping
+                    let wide = px(4.0 + KNOB_DIAL + 6.0 + 2.0) + (text_width(&k.label, LABEL_PX * s)).ceil() as i32;
+                    w.push((Part::Knob(k.ctl), if compact { px(KNOB_COMPACT_W) } else { px(KNOB_W).max(wide) }));
                 }
                 if let Some(bw) = box_w {
                     w.push((Part::Insert, bw));
@@ -451,6 +461,16 @@ impl Canvas<'_> {
     }
 }
 
+/// A play triangle pointing right: the plugin view's glyph (back to the plugin).
+fn play(c: &mut Canvas, cx: f32, cy: f32, s: f32, color: u32) {
+    let (hw, hh) = (4.8 * s, 5.8 * s);
+    let r = hh.ceil() as i32 + 1;
+    c.shape(cx as i32 - r, cy as i32 - r, cx as i32 + r + 1, cy as i32 + r + 1, color, |x, y| {
+        let (dx, dy) = (x - cx, y - cy);
+        dx >= -hw && dx <= hw && dy.abs() <= hh * (hw - dx) / (2.0 * hw)
+    });
+}
+
 fn gear(c: &mut Canvas, cx: f32, cy: f32, s: f32, color: u32) {
     let (outer, body, hole, teeth) = (6.6 * s, 4.9 * s, 2.0 * s, 8.0);
     let r = outer.ceil() as i32 + 1;
@@ -588,9 +608,15 @@ impl Header {
                     }
                     cross(canvas, cx, mid, icon_s, plain);
                 }
+                // the view tabs: the gear is lit while the window is flipped to
+                // Synkopa's settings; the plugin icon clicks back then
+                Part::Plugin => {
+                    button_bg(canvas);
+                    play(canvas, cx, mid, icon_s, plain);
+                }
                 Part::Settings => {
                     button_bg(canvas);
-                    gear(canvas, cx, mid, icon_s, plain);
+                    gear(canvas, cx, mid, icon_s, if self.flipped { ACCENT } else { plain });
                 }
                 // lit while the window is pinned on top of the app's
                 Part::Pin => {
@@ -692,21 +718,24 @@ pub(crate) mod tests {
         assert_eq!(hit(400, 362, 5, 1.0, false), Some(Part::Close));
         assert_eq!(hit(400, 361, 5, 1.0, false), Some(Part::Settings));
         assert_eq!(hit(400, 324, 41, 1.0, false), Some(Part::Settings));
-        assert_eq!(hit(400, 323, 5, 1.0, false), Some(Part::Pin));
-        assert_eq!(hit(400, 286, 5, 1.0, false), Some(Part::Pin));
-        assert_eq!(hit(400, 285, 5, 1.0, false), Some(Part::Drag));
+        assert_eq!(hit(400, 323, 5, 1.0, false), Some(Part::Plugin));
+        assert_eq!(hit(400, 286, 5, 1.0, false), Some(Part::Plugin));
+        assert_eq!(hit(400, 285, 5, 1.0, false), Some(Part::Pin));
+        assert_eq!(hit(400, 248, 5, 1.0, false), Some(Part::Pin));
+        assert_eq!(hit(400, 247, 5, 1.0, false), Some(Part::Drag));
         assert_eq!(hit(400, 5, 42, 1.0, false), None, "below the header is the plugin");
         assert_eq!(hit(800, 723, 10, 2.0, false), Some(Part::Settings));
-        assert_eq!(hit(800, 647, 10, 2.0, false), Some(Part::Pin));
+        assert_eq!(hit(800, 647, 10, 2.0, false), Some(Part::Plugin));
     }
 
     #[test]
     fn the_keyboard_button_sits_left_of_the_pin_where_keys_are_routed() {
-        assert_eq!(hit(400, 285, 5, 1.0, true), Some(Part::Keys));
-        assert_eq!(hit(400, 248, 5, 1.0, true), Some(Part::Keys));
-        assert_eq!(hit(400, 247, 5, 1.0, true), Some(Part::Drag));
-        assert_eq!(hit(400, 286, 5, 1.0, true), Some(Part::Pin), "the other buttons do not move");
-        assert_eq!(hit(800, 571, 10, 2.0, true), Some(Part::Keys));
+        assert_eq!(hit(400, 247, 5, 1.0, true), Some(Part::Keys));
+        assert_eq!(hit(400, 210, 5, 1.0, true), Some(Part::Keys));
+        assert_eq!(hit(400, 209, 5, 1.0, true), Some(Part::Drag));
+        assert_eq!(hit(400, 285, 5, 1.0, true), Some(Part::Pin));
+        assert_eq!(hit(400, 286, 5, 1.0, true), Some(Part::Plugin), "the view tab sits left of the gear");
+        assert_eq!(hit(800, 571, 10, 2.0, true), Some(Part::Pin));
     }
 
     #[test]
@@ -721,11 +750,11 @@ pub(crate) mod tests {
             px
         };
         let bw = BUTTON_W as u32;
-        let lit = |px: &[u32]| (0..h).flat_map(|y| (w - 4 * bw..w - 3 * bw).map(move |x| (y * w + x) as usize)).any(|i| px[i] == ACCENT);
+        let lit = |px: &[u32]| (0..h).flat_map(|y| (w - 5 * bw..w - 4 * bw).map(move |x| (y * w + x) as usize)).any(|i| px[i] == ACCENT);
         crate::keys::set_keys_to_plugin(tag, false);
         let off = draw();
         assert!(
-            (0..h).flat_map(|y| (w - 4 * bw..w - 3 * bw).map(move |x| (y * w + x) as usize)).any(|i| off[i] != BG),
+            (0..h).flat_map(|y| (w - 5 * bw..w - 4 * bw).map(move |x| (y * w + x) as usize)).any(|i| off[i] != BG),
             "the keyboard is drawn"
         );
         assert!(!lit(&off), "off: not lit");

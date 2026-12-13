@@ -450,6 +450,12 @@ pub(crate) fn outer_rect(handle: isize) -> Option<(i32, i32, i32, i32)> {
     Some((px(f.origin.x), px(top), px(f.size.width), px(f.size.height)))
 }
 
+/// A floating window cannot dock the app's settings panel (X11 embedding only,
+/// for now): the app flips its own window instead.
+pub(crate) fn set_flipped(_handle: isize, _on: bool) -> Option<(i32, i32, i32, i32)> {
+    None
+}
+
 pub(crate) fn tag_of(handle: isize) -> Option<u64> {
     mac(handle).map(|m| m.state.tag)
 }

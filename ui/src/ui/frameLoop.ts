@@ -15,18 +15,18 @@ const work = new Float32Array(N);
 const gaps = new Float32Array(N);
 let wi = 0, wn = 0, lastStart = 0;
 
-function schedule(host = frameHost() ?? window) {
+// Unit tests run in a stubbed DOM without requestAnimationFrame: nothing pumps the loop there
+// and tasks simply never fire.
+function schedule(host = frameHost() ?? (typeof window === 'undefined' ? null : window)) {
   pendingHost = host;
-  pendingId = host === window ? requestAnimationFrame(frame) : host.requestAnimationFrame(frame);
+  if (typeof host?.requestAnimationFrame !== 'function') return;
+  pendingId = host.requestAnimationFrame(frame);
 }
 
 function moveFrame() {
-  const host = frameHost() ?? window;
-  if (!pendingHost || pendingHost === host) return;
-  try {
-    if (pendingHost === window) cancelAnimationFrame(pendingId);
-    else pendingHost.cancelAnimationFrame(pendingId);
-  } catch { /* the popup already closed */ }
+  const host = frameHost() ?? (typeof window === 'undefined' ? null : window);
+  if (!host || !pendingHost || pendingHost === host) return;
+  try { pendingHost.cancelAnimationFrame?.(pendingId); } catch { /* the popup already closed */ }
   schedule(host);
 }
 
@@ -60,7 +60,7 @@ function stats(a: Float32Array) {
   return { avg: v.reduce((s, x) => s + x, 0) / v.length, p95: v[Math.floor(v.length * 0.95)], max: v[v.length - 1] };
 }
 
-(window as unknown as { __wavePerf: unknown }).__wavePerf = {
+if (typeof window !== 'undefined') (window as unknown as { __wavePerf: unknown }).__wavePerf = {
   reset() { wi = 0; wn = 0; lastStart = 0; },
   get work() { return stats(work); },
   get gaps() { return stats(gaps); },

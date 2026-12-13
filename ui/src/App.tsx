@@ -26,7 +26,8 @@ import { detachedWindows } from './state/detach';
 import { WindowBoundary } from './ui/PanelBoundary';
 import { chanById, routeSelectedChannels } from './state/pattern';
 import { reportKeys, reportPin } from './state/pluginWindows';
-import { flipToSettings, onPluginChan, startHeaderSync } from './state/pluginHeader';
+import { flipToSettings, onPluginChan, onPluginMove, onPluginView, startHeaderSync } from './state/pluginHeader';
+import { PluginTabs } from './views/PluginTab';
 import { playlistZoom } from './views/Playlist';
 import { DockGuides, Workspace } from './views/PatDock';
 import { SampleEditor } from './views/SampleEditor';
@@ -372,6 +373,12 @@ export function App() {
     // the keyboard button in a plugin window's header (FL's typing keyboard priority): remembered per plugin
     const offKeys = be().on('plugin-keys', ({ id, toPlugin }) => reportKeys(id, toPlugin));
     onCleanup(() => void offKeys.then(off => off()));
+    // the plugin-view icon in a plugin window's header: back to the plugin from the settings view
+    const offView = be().on('plugin-view', onPluginView);
+    onCleanup(() => void offView.then(off => off()));
+    // a tab-flipped plugin window moved: its docked settings panel follows the header
+    const offMove = be().on('plugin-move', onPluginMove);
+    onCleanup(() => void offMove.then(off => off()));
     // keys Synkopa took from a focused plugin window: the same handling as in the main window
     // (the typing keyboard plays the selected channel, Space plays / stops, the global shortcuts)
     syncTypingToPlugins();
@@ -477,6 +484,8 @@ export function App() {
         <div class={['tuck', { hidden: tucked(U.editor?.z) }]}><SampleEditor /></div>
         <div class={['tuck', { hidden: tucked(win()?.z) }]}><ChannelWindow /></div>
         <div class={['tuck', { hidden: tucked(U.pitchEd?.z) }]}><PitchEditor /></div>
+        {/* the settings panels docked under tab-flipped plugin windows (their headers are native X11) */}
+        <PluginTabs />
       </div>
       <div class={['winlayer', { mv: U.mixView }]}>
         {/* a failure of a window itself (its title bar, its body) keeps a frame that moves and closes */}

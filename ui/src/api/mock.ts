@@ -4026,12 +4026,22 @@ export class MockBackend implements Backend {
     if (visible) this.editorHidden.delete(fxId); else this.editorHidden.add(fxId);
     return true;
   }
+  private editorFlipped = new Set<Id>();
+  /** The mock's windows always flip: the settings panel docks where the plugin area was. */
+  async pluginEditorFlip(fxId: Id, flipped: boolean) {
+    if (!this.editors.has(fxId)) return null;
+    if (flipped) this.editorFlipped.add(fxId); else this.editorFlipped.delete(fxId);
+    const p = this.editorPos.get(fxId) ?? { x: 300, y: 120 };
+    return { rect: { x: p.x, y: p.y + 42, w: 600, h: 358 }, view: { w: 1600, h: 900 } };
+  }
   /** Test hook: what the strip in the header of `fxId`'s window shows (undefined: never pushed). */
   editorHeader(fxId: Id) { return this.editorHeaders.get(fxId); }
   /** Test hook: whether the plugin window is open but hidden (behind Synkopa's settings window). */
   editorIsHidden(fxId: Id) { return this.editorHidden.has(fxId); }
   /** Test hook: where the plugin window is (logical client coordinates). */
   editorAt(fxId: Id) { return this.editorPos.get(fxId) ?? { x: 300, y: 120 }; }
+  /** Test hook: whether the plugin window is flipped to its settings view. */
+  editorIsFlipped(fxId: Id) { return this.editorFlipped.has(fxId); }
   /** Test hook: the user did something on the strip of a plugin window's header (`plugin-chan`). */
   pressEditorChan(ev: PluginChan) { this.emit('plugin-chan', ev); }
   private editorKeys = new Map<Id, boolean>();

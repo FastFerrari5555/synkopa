@@ -66,3 +66,9 @@ pub(crate) fn client_size(_id: WindowId, _hwnd: isize) -> Result<WindowSize, Win
 pub(crate) fn set_client_size(_id: WindowId, _hwnd: isize, _size: WindowSize) -> Result<(), WindowError> {
     Err(WindowError::Unsupported)
 }
+
+/// A floating window cannot dock the app's settings panel: the header's view tab
+/// stays decorative and the app flips its own window instead.
+pub(crate) fn set_flipped(_handle: isize, _on: bool) -> Option<(i32, i32, i32, i32)> {
+    None
+}

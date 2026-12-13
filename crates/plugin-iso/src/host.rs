@@ -551,6 +551,11 @@ pub enum WindowEvent {
     /// A strip gesture, plus the window's screen rect (device pixels) when
     /// it happened (`None` while the window is closed).
     Chan(u64, wave_plugin_windows::ChanEvent, Option<(i32, i32, i32, i32)>),
+    /// The header's plugin-view icon: back to the plugin from the settings view.
+    PluginView(u64),
+    /// A flipped window moved: its settings panel's docking rect (screen
+    /// device pixels).
+    Moved(u64, (i32, i32, i32, i32)),
 }
 
 /// One `event_ring` message → a `WindowEvent` (`None` on a layout this host
@@ -583,6 +588,15 @@ fn decode_event(m: &[u8]) -> Option<WindowEvent> {
             let e = read_chan(&mut r)?;
             let rect = (rect[0] != i32::MIN).then_some((rect[0], rect[1], rect[2], rect[3]));
             Some(WindowEvent::Chan(tag, e, rect))
+        }
+        event_op::PLUGIN_VIEW => Some(WindowEvent::PluginView(r.u64()?)),
+        event_op::MOVED => {
+            let tag = r.u64()?;
+            let mut rect = [0; 4];
+            for v in &mut rect {
+                *v = r.i32()?;
+            }
+            Some(WindowEvent::Moved(tag, (rect[0], rect[1], rect[2], rect[3])))
         }
         _ => None,
     }
@@ -980,6 +994,25 @@ impl RemoteHandle {
         put_u64(&mut p, tag);
         p.push(on as u8);
         self.shared.request(&link, ctrl_op::SET_KEYS_TO_PLUGIN, &p).map(|_| ())
+    }
+    /// Flip (`true`) or restore (`false`) the window tagged `tag` to its
+    /// settings view; answers the settings panel's docking rect (screen device
+    /// pixels). `Ok(None)`: the window cannot flip (not embedded or not open) —
+    /// the app flips its own window instead.
+    pub fn set_flipped(&self, tag: u64, flipped: bool) -> Result<Option<(i32, i32, i32, i32)>, String> {
+        let link = self.shared.live_link().ok_or_else(|| self.gone())?;
+        let mut p = Vec::with_capacity(9);
+        put_u64(&mut p, tag);
+        p.push(flipped as u8);
+        match self.shared.request(&link, ctrl_op::SET_FLIPPED, &p) {
+            Ok(b) => {
+                let mut r = Read::new(&b);
+                let (x, y, w, h) = (r.i32().unwrap_or(0), r.i32().unwrap_or(0), r.i32().unwrap_or(0), r.i32().unwrap_or(0));
+                Ok(Some((x, y, w, h)))
+            }
+            // "cannot flip" is the fallback answer, not a failure
+            Err(_) => Ok(None),
+        }
     }
     /// Where the worker's plugin-window events go (`WindowEvent`) — the app
     /// installs an emitter; called on the supervisor thread, keep it a handoff.

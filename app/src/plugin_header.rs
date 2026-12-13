@@ -172,6 +172,18 @@ pub fn set_state(h: &AppHandle, id: u64, strip: Option<StripDto>) -> Result<(), 
     on_ui(h, move |a| a.state::<Service>().set_strip(id, strip.map(StripDto::into_strip)).map_err(|e| e.to_string()))?
 }
 
+/// Flip the plugin window of `id` to its settings view (`true`) or back (`false`):
+/// the frame collapses to its header and the UI's settings panel docks at the
+/// returned `rect` (logical client coordinates). `None` when it cannot flip — the
+/// UI falls back to its own window flip.
+pub fn editor_flip(h: &AppHandle, id: u64, flipped: bool) -> Result<Option<Value>, String> {
+    on_ui(h, move |a| {
+        let main = MainArea::of(a)?;
+        let rect = a.state::<Service>().set_flipped(id, flipped).ok()??;
+        Some(json!({ "rect": main.to_logical(rect.0, rect.1, rect.2, rect.3), "view": { "w": main.w, "h": main.h } }))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -401,6 +401,16 @@ fn install_window_handlers(w: &std::rc::Rc<wave_plugin_windows::Service>, shm: *
         put_event(&mut m, &EventOut::Settings(tag));
         push_event(shm, &m);
     }));
+    w.set_plugin_view_handler(std::rc::Rc::new(move |tag| {
+        let mut m = Vec::new();
+        put_event(&mut m, &EventOut::PluginView(tag));
+        push_event(shm, &m);
+    }));
+    w.set_moved_handler(std::rc::Rc::new(move |tag, x, y, w_, h_| {
+        let mut m = Vec::new();
+        put_event(&mut m, &EventOut::Moved(tag, [x, y, w_, h_]));
+        push_event(shm, &m);
+    }));
     w.set_pinned_handler(std::rc::Rc::new(move |tag, pinned| {
         let mut m = Vec::new();
         put_event(&mut m, &EventOut::Pin(tag, pinned));
@@ -535,6 +545,21 @@ fn run_ctrl(
             let (Some(tag), Some(on)) = (r.u64(), r.u8()) else { return (1, b"short message".to_vec()) };
             wave_plugin_windows::set_keys_to_plugin(tag, on != 0);
             (0, vec![])
+        }
+        ctrl_op::SET_FLIPPED => {
+            let (Some(tag), Some(flipped)) = (r.u64(), r.u8()) else {
+                return (1, b"short message".to_vec());
+            };
+            match windows.as_ref().and_then(|w| w.set_flipped(tag, flipped != 0).ok().flatten()) {
+                Some((x, y, w, h)) => {
+                    let mut v = Vec::with_capacity(16);
+                    for n in [x, y, w, h] {
+                        put_u32(&mut v, n as u32);
+                    }
+                    (0, v)
+                }
+                None => (1, b"no flippable window".to_vec()),
+            }
         }
         ctrl_op::LATENCY => (0, latency(handle).to_le_bytes().to_vec()),
         _ => (1, format!("unknown control op {op}").into_bytes()),

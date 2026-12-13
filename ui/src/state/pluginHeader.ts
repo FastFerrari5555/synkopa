@@ -19,8 +19,8 @@ import { findFx, insName, plain, S } from './store';
 import { closeEditor, editorOpen, editorsHere, knownWithoutEditor, openEditors, pluginOf, showPlugin } from './pluginWindows';
 import { insertAfterDrag, insertBoxLabel, insertChoiceMenu, pickFreeInsert, type InsertChoice } from '../ui/InsertPicker';
 import { followInsert, showInsert } from './mixView';
-import { setWin, win } from './winOrder';
-import { closeMenu, say, setU } from './ui';
+import { outerZ, setWin, win } from './winOrder';
+import { closeMenu, say, setU, U } from './ui';
 import { fxName, fxOp } from './actions';
 
 /** The mixer box of a plugin channel: the same choice as its window's header box. */
@@ -51,7 +51,7 @@ export function headerStrip(id: Id): PluginStrip | null {
       knobs: [
         { ctl: 'pan', label: t('d.smp.k.pan'), pos: (pan + 1) / 2, zero: 0.5, text: panText(pan) },
         { ctl: 'vol', label: t('d.smp.k.vol'), pos: vol, zero: 0, text: volText(vol) },
-        { ctl: 'pitch', label: t('b.fn.transpose'), pos: (tr + PITCH_SEMIS) / (2 * PITCH_SEMIS), zero: 0.5, text: pitchText(tr) },
+        { ctl: 'pitch', label: t('b.fn.transpose').toUpperCase(), pos: (tr + PITCH_SEMIS) / (2 * PITCH_SEMIS), zero: 0.5, text: pitchText(tr) },
       ],
       insert: { label: insertBoxLabel(chanChoice(c)), auto: c.insert == null },
     };
@@ -85,7 +85,7 @@ function knobSpec(id: Id, what: 'vol' | 'pan' | 'mix' | 'pitch'): KnobSpec | nul
     const toSemi = (v: number) => Math.round(clamp(v, 0, 1) * 2 * PITCH_SEMIS - PITCH_SEMIS);
     return {
       target: null, label: t('b.fn.transpose'), def: 0.5,
-      ops: v => [chanOp(live(), { func: { ...chanFuncDefault(), ...live().func, transpose: toSemi(v) } })],
+      ops: v => [chanOp(live(), { func: plain({ ...chanFuncDefault(), ...live().func, transpose: toSemi(v) }) })],
       say: v => c.name + ' · ' + t('b.fn.transpose').toLowerCase() + ' ' + pitchText(toSemi(v)),
     };
   }
@@ -238,11 +238,14 @@ export function startHeaderSync() {
       for (const id of [...sent.keys()]) if (!ids.has(id)) sent.delete(id);
     });
     // the flip: a plugin window hidden behind the settings window goes when that window closes or shows another
-    // channel, and the settings window goes when the plugin window was closed (a click in the Channel Rack)
+    // channel, and the settings window goes when the plugin window was closed (a click in the Channel Rack); a
+    // tab-flipped window keeps no settings window — its panel goes when the plugin window is closed
     effect(() => {
       const cur = win()?.id;
       for (const id of flipped()) {
-        if (id !== cur) { unflip(id); void closeEditor(id); } else if (!editorOpen(id)) { unflip(id); setWin(null); }
+        if (tabRects()[id]) {
+          if (!editorOpen(id)) { clearTab(id); unflip(id); }
+        } else if (id !== cur) { unflip(id); void closeEditor(id); } else if (!editorOpen(id)) { unflip(id); setWin(null); }
       }
     });
   });
@@ -252,8 +255,15 @@ export function startHeaderSync() {
 
 const [flipped, setFlipped] = createSignal<ReadonlySet<Id>>(new Set());
 const unflip = (id: Id) => setFlipped(s => { const n = new Set(s); n.delete(id); return n; });
-/** Whether the plugin window of `id` is hidden behind its settings window. */
+/** Whether the plugin window of `id` is flipped to Synkopa's settings view. */
 export const isFlipped = (id: Id) => flipped().has(id);
+/** Where each tab-flipped window's settings panel docks ({x, y, w, h} in DOM pixels; `z` its order). */
+const [tabRects, setTabRects] = createSignal<Record<string, { x: number; y: number; w: number; h: number; z: number }>>({});
+const clearTab = (id: Id) => setTabRects(m => { if (!(id in m)) return m; const n = { ...m }; delete n[id]; return n; });
+/** The docked settings panel's rect for the tab-flipped plugin window of `id` (none while on the plugin view). */
+export const tabRect = (id: Id) => tabRects()[id];
+/** The ids whose plugin windows are tab-flipped (the settings panel renders for each). */
+export const tabFlippedIds = () => [...flipped()].filter(id => tabRects()[id] != null);
 /** The app's zoom as last measured against the main window's logical size (plugin windows live in its pixels). */
 let zoom = 1;
 
@@ -271,10 +281,23 @@ export function canShowPlugin(id: Id): boolean {
 }
 
 /**
- * The gear in the plugin window's header of channel `id`: Synkopa's settings window (`open`), where the plugin
- * window was and as wide, and the plugin window hides. Without a plugin window, just the settings window.
+ * The gear in the plugin window's header of channel `id`: the settings view in place — the
+ * window collapses to its header and a settings panel docks under it (FL's tab). Without a
+ * flippable plugin window, Synkopa's settings window (`open`) takes its place as before.
  */
 export async function flipToSettings(id: Id, open: (id: Id) => void) {
+  if (isFlipped(id)) return;
+  if (editorOpen(id)) {
+    const r = await be().pluginEditorFlip(id, true).catch(() => null);
+    if (r) {
+      zoom = r.view.w > 0 ? window.innerWidth / r.view.w : 1;
+      const z = U.zTop + 1;
+      setU('zTop', z);
+      setTabRects(m => ({ ...m, [id]: { x: Math.max(0, Math.round(r.rect.x * zoom)), y: Math.round(r.rect.y * zoom), w: Math.round(r.rect.w * zoom), h: Math.round(r.rect.h * zoom), z: outerZ(z) } }));
+      setFlipped(s => new Set(s).add(id));
+      return;
+    }
+  }
   const r = editorOpen(id) ? await be().pluginEditorRect(id).catch(() => null) : null;
   open(id);
   if (!r) return;
@@ -286,8 +309,16 @@ export async function flipToSettings(id: Id, open: (id: Id) => void) {
   await be().pluginEditorShow(id, false).catch(() => false);
 }
 
-/** The settings window's Plugin button: the plugin window again, where the settings window is (`close` closes it). */
+/** The plugin view again: unflips a tab-flipped window, or the settings window's Plugin
+ * button (`close`) puts the plugin window where the settings window was. */
 export async function flipToPlugin(id: Id, close: () => void) {
+  if (tabRects()[id]) {
+    // unflip first: the cleanup effect must not see a still-flipped window whose panel is already gone
+    unflip(id);
+    clearTab(id);
+    await be().pluginEditorFlip(id, false).catch(() => null);
+    return;
+  }
   // the zoom measured now: the settings window may have been opened from the Channel Rack, not the gear
   const r = editorOpen(id) ? await be().pluginEditorRect(id).catch(() => null) : null;
   if (r && r.view.w > 0) zoom = window.innerWidth / r.view.w;
@@ -300,4 +331,16 @@ export async function flipToPlugin(id: Id, close: () => void) {
   // it was closed meanwhile (or never opened): open it, then put it there
   await showPlugin(id, () => {});
   if (at && editorOpen(id)) await be().pluginEditorShow(id, true, at).catch(() => false);
+}
+
+/** The header's plugin-view icon: back to the plugin from the settings view. */
+export function onPluginView({ id }: { id: Id }) {
+  if (isFlipped(id)) void flipToPlugin(id, () => setWin(null));
+}
+
+/** A tab-flipped window moved: its docked settings panel follows the header. */
+export function onPluginMove({ id, rect, view }: { id: Id; rect: { x: number; y: number; w: number; h: number }; view?: { w: number; h: number } }) {
+  if (!rect || !tabRects()[id]) return;
+  if (view?.w) zoom = window.innerWidth / view.w;
+  setTabRects(m => ({ ...m, [id]: { ...m[id], x: Math.max(0, Math.round(rect.x * zoom)), y: Math.round(rect.y * zoom), w: Math.round(rect.w * zoom), h: Math.round(rect.h * zoom) } }));
 }

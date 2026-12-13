@@ -176,7 +176,7 @@ describe('the strip in a plugin window\'s header (FL wrapper)', () => {
     await vi.waitFor(() => expect(mock.editorHeader(c.id)).toBeTruthy());
     const h = mock.editorHeader(c.id)!;
     expect(h.led).toBe(true);
-    expect(h.knobs.map(k => [k.ctl, k.label])).toEqual([['pan', 'PAN'], ['vol', 'VOL'], ['pitch', 'Transpose']]);
+    expect(h.knobs.map(k => [k.ctl, k.label])).toEqual([['pan', 'PAN'], ['vol', 'VOL'], ['pitch', 'TRANSPOSE']]);
     expect(h.knobs[0]).toMatchObject({ pos: 0.5, zero: 0.5, text: 'C' });
     expect(h.knobs[1]).toMatchObject({ zero: 0, text: '0.0 dB' });
     expect(h.knobs[2]).toMatchObject({ pos: 0.5, zero: 0.5, text: '0' });
@@ -209,18 +209,71 @@ describe('the strip in a plugin window\'s header (FL wrapper)', () => {
     await sync();
     expect(store.findFx(fx.id)?.f.mix ?? 1).toBe(1);
   });
+
+  it('a drag of the transpose knob commits func.transpose in semitones, one undo step', async () => {
+    const c = await pluginChannel();
+    // the func patch must reach the op plain — the channel's arp/echo are store proxies that
+    // a shallow spread would send to structuredClone and kill the commit
+    send({ id: c.id, what: 'pitch', phase: 'start', value: 0.5 });
+    send({ id: c.id, what: 'pitch', phase: 'move', value: 0.75 });
+    send({ id: c.id, what: 'pitch', phase: 'end', value: 0.75 });
+    await sync();
+    expect(chan(c.id).func?.transpose).toBe(24);
+    await A.undo();
+    await sync();
+    expect(chan(c.id).func?.transpose ?? 0).toBe(0);
+  });
 });
 
 describe('the gear flips between the plugin window and the settings window', () => {
   const openSettings = (id: number) => wo.setWin({ id, x: 40, y: 60, w: 560, z: 1 });
 
-  it('the settings window takes the plugin window\'s place and width; Plugin brings it back there', async () => {
+  it('the settings view docks under the plugin window\'s header; Plugin brings the plugin back', async () => {
     ph.startHeaderSync();
     const c = await pluginChannel();
     expect(ph.canShowPlugin(c.id)).toBe(true);
     await ph.flipToSettings(c.id, openSettings);
-    expect(mock.editorIsHidden(c.id)).toBe(true);
+    expect(mock.editorIsFlipped(c.id)).toBe(true);
+    expect(ph.isFlipped(c.id)).toBe(true);
+    // the panel docks where the window's header is (the mock's window at 300,120 + 42px header): no settings window
+    expect(ph.tabRect(c.id)).toMatchObject({ x: 300, y: 162, w: 600, h: 358 });
+    expect(wo.win()).toBeNull();
+    await ph.flipToPlugin(c.id, () => wo.setWin(null));
+    expect(mock.editorIsFlipped(c.id)).toBe(false);
+    expect(ph.isFlipped(c.id)).toBe(false);
+    expect(ph.tabRect(c.id)).toBeUndefined();
+    // Plugin does not close the plugin
     expect(pw.editorOpen(c.id)).toBe(true);
+  });
+
+  it('a moving tab-flipped window drags its settings panel along', async () => {
+    ph.startHeaderSync();
+    const c = await pluginChannel();
+    await ph.flipToSettings(c.id, openSettings);
+    ph.onPluginMove({ id: c.id, rect: { x: 500, y: 342, w: 600, h: 358 }, view: { w: 1600, h: 900 } });
+    expect(ph.tabRect(c.id)).toMatchObject({ x: 500, y: 342, w: 600, h: 358 });
+    ph.onPluginView({ id: c.id });
+    await vi.waitFor(() => expect(mock.editorIsFlipped(c.id)).toBe(false));
+    expect(ph.tabRect(c.id)).toBeUndefined();
+  });
+
+  it('closing the plugin window while tab-flipped drops the settings panel', async () => {
+    ph.startHeaderSync();
+    const c = await pluginChannel();
+    await ph.flipToSettings(c.id, openSettings);
+    expect(ph.tabRect(c.id)).toBeTruthy();
+    await pw.closeEditor(c.id);
+    await vi.waitFor(() => expect(ph.isFlipped(c.id)).toBe(false));
+    expect(ph.tabRect(c.id)).toBeUndefined();
+    expect(mock.editorLabel(c.id)).toBeUndefined();
+  });
+
+  it('a window that cannot flip falls back to the settings window, and either closing drops the other', async () => {
+    vi.spyOn(mock, 'pluginEditorFlip').mockResolvedValue(null);
+    ph.startHeaderSync();
+    const c = await pluginChannel();
+    await ph.flipToSettings(c.id, openSettings);
+    expect(mock.editorIsHidden(c.id)).toBe(true);
     expect(ph.isFlipped(c.id)).toBe(true);
     expect(wo.win()).toMatchObject({ id: c.id, x: 300, y: 120, w: 600 });
     // the user moves the settings window, then asks for the plugin again
@@ -229,23 +282,8 @@ describe('the gear flips between the plugin window and the settings window', () 
     expect(wo.win()).toBeNull();
     expect(mock.editorIsHidden(c.id)).toBe(false);
     expect(mock.editorAt(c.id)).toEqual({ x: 420, y: 200 });
-    // Plugin does not close the plugin
     expect(pw.editorOpen(c.id)).toBe(true);
-  });
-
-  it('closing the settings window closes the hidden plugin window too', async () => {
-    ph.startHeaderSync();
-    const c = await pluginChannel();
-    await ph.flipToSettings(c.id, openSettings);
-    wo.setWin(null);
-    await vi.waitFor(() => expect(pw.editorOpen(c.id)).toBe(false));
-    expect(mock.editorLabel(c.id)).toBeUndefined();
-    expect(ph.isFlipped(c.id)).toBe(false);
-  });
-
-  it('closing the plugin window (a click in the Channel Rack) closes its settings window', async () => {
-    ph.startHeaderSync();
-    const c = await pluginChannel();
+    // and closing the plugin window (a click in the Channel Rack) closes its settings window
     await ph.flipToSettings(c.id, openSettings);
     await pw.closeEditor(c.id);
     await vi.waitFor(() => expect(wo.win()).toBeNull());

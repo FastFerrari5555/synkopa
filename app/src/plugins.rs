@@ -835,6 +835,16 @@ fn remote_window_handler(app: &tauri::AppHandle) -> impl Fn(&wave_plugin_iso::Wi
             }
             let _ = app.emit("plugin-chan", crate::plugin_header::chan_payload(*id, e, crate::plugin_header::MainArea::of(&app), *rect));
         }
+        wave_plugin_iso::WindowEvent::PluginView(id) => {
+            let _ = app.emit("plugin-view", serde_json::json!({ "id": id }));
+        }
+        wave_plugin_iso::WindowEvent::Moved(id, (x, y, w, h)) => {
+            let main = crate::plugin_header::MainArea::of(&app);
+            let _ = app.emit(
+                "plugin-move",
+                serde_json::json!({ "id": id, "rect": main.map(|m| m.to_logical(*x, *y, *w, *h)), "view": main.map(|m| serde_json::json!({ "w": m.w, "h": m.h })) }),
+            );
+        }
     }
 }
 

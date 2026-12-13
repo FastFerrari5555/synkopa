@@ -244,6 +244,7 @@ impl WindowOptions {
             hover: None,
             pressed: None,
             pinned: false,
+            flipped: false,
             tag: self.tag,
             keys_button: crate::header::KEYS_BUTTON,
             // what the app last said for this tag (a reopened window shows it at once)
@@ -256,11 +257,16 @@ impl WindowOptions {
 type SettingsHandler = Rc<dyn Fn(u64)>;
 /// What the header's strip calls, with the window's tag.
 pub type ChanHandler = Rc<dyn Fn(u64, &ChanEvent)>;
+/// What a flipped window's moves call: the tag and the header's screen rect (x, y, w, h,
+/// device pixels) — the settings panel docks under it.
+pub type MovedHandler = Rc<dyn Fn(u64, i32, i32, i32, i32)>;
 
 thread_local! {
     static SETTINGS: std::cell::RefCell<Option<SettingsHandler>> = const { std::cell::RefCell::new(None) };
+    static PLUGIN_VIEW: std::cell::RefCell<Option<SettingsHandler>> = const { std::cell::RefCell::new(None) };
     static PINNED: std::cell::RefCell<Option<PinnedHandler>> = const { std::cell::RefCell::new(None) };
     static CHAN: std::cell::RefCell<Option<ChanHandler>> = const { std::cell::RefCell::new(None) };
+    static MOVED: std::cell::RefCell<Option<MovedHandler>> = const { std::cell::RefCell::new(None) };
     /// The strip the app last gave each tag ([`Service::set_strip`]).
     static STRIPS: std::cell::RefCell<std::collections::HashMap<u64, Strip>> = std::cell::RefCell::new(std::collections::HashMap::new());
 }
@@ -372,6 +378,27 @@ pub(crate) fn settings_requested(tag: u64) {
 /// What the header's pin calls, with the window's tag and the new state.
 type PinnedHandler = Rc<dyn Fn(u64, bool)>;
 
+/// The header's plugin-view icon was clicked on the window tagged `tag` (back to the
+/// plugin from the settings view). UI thread (called by backends).
+#[cfg_attr(not(any(windows, target_os = "linux", target_os = "macos")), allow(dead_code))]
+pub(crate) fn plugin_view_requested(tag: u64) {
+    let handler = PLUGIN_VIEW.with(|h| h.borrow().clone());
+    match handler {
+        Some(handler) => handler(tag),
+        None => log::debug!("plugin window {tag:#x}: plugin view asked for, but nobody listens"),
+    }
+}
+
+/// The window tagged `tag` moved while flipped: `rect` is where the app's settings
+/// panel docks (x, y, w, h, screen device pixels). UI thread (called by backends).
+#[cfg_attr(not(any(windows, target_os = "linux", target_os = "macos")), allow(dead_code))]
+pub(crate) fn moved(tag: u64, rect: (i32, i32, i32, i32)) {
+    let handler = MOVED.with(|h| h.borrow().clone());
+    if let Some(handler) = handler {
+        handler(tag, rect.0, rect.1, rect.2, rect.3);
+    }
+}
+
 /// The header's pin was clicked on the window tagged `tag`, now `pinned`. UI thread (called by backends).
 #[cfg_attr(not(any(windows, target_os = "linux", target_os = "macos")), allow(dead_code))]
 pub(crate) fn pinned_requested(tag: u64, pinned: bool) {
@@ -454,6 +481,20 @@ impl Service {
         PINNED.with(|h| *h.borrow_mut() = Some(handler));
     }
 
+    /// What a click on a header's plugin-view icon does (the settings view's way back to
+    /// the plugin): called on the UI thread with the window's [`WindowOptions::tag`].
+    /// Call on the UI thread.
+    pub fn set_plugin_view_handler(&self, handler: Rc<dyn Fn(u64)>) {
+        PLUGIN_VIEW.with(|h| *h.borrow_mut() = Some(handler));
+    }
+
+    /// What a flipped window's moves do, with the window's [`WindowOptions::tag`] and the
+    /// rect its settings panel should cover (x, y, w, h, screen device pixels): the app's
+    /// DOM panel follows the header. Call on the UI thread.
+    pub fn set_moved_handler(&self, handler: MovedHandler) {
+        MOVED.with(|h| *h.borrow_mut() = Some(handler));
+    }
+
     /// What a key Synkopa takes from a focused plugin window does (the typing keyboard, Space,
     /// global shortcuts; [`crate::keys`]): called on the UI thread, from inside the message
     /// loop, so it must only hand the key on. Call on the UI thread.
@@ -523,6 +564,17 @@ impl Service {
             }
         }
         Ok(!found.is_empty())
+    }
+
+    /// Flip the window tagged `tag` to its settings view (`true`) or back (`false`):
+    /// the frame collapses to its header and the app's settings panel docks at the
+    /// returned rect — where the plugin's area was (x, y, w, h, screen device
+    /// pixels). `Ok(None)`: no flippable window for `tag` (not embedded or not
+    /// open — the app flips its own window instead). UI thread.
+    pub fn set_flipped(&self, tag: u64, flipped: bool) -> Result<Option<(i32, i32, i32, i32)>, WindowError> {
+        self.check_thread()?;
+        let rect = self.windows_tagged(tag).into_iter().find_map(|h| backend::set_flipped(h, flipped));
+        Ok(rect)
     }
 
     /// The thread this service (and every window it opens) belongs to.
@@ -833,6 +885,7 @@ impl WindowState {
     /// A click released on a header button (`part`, the one it was pressed on).
     pub(crate) fn header_click(&self, part: Part) {
         match part {
+            Part::Plugin => plugin_view_requested(self.tag),
             Part::Settings => settings_requested(self.tag),
             Part::Close => self.post(WindowEvent::Closed),
             Part::Pin => {
@@ -903,7 +956,7 @@ impl WindowState {
                 self.set_header_state(Some(part), Some(part));
                 PressAction::Capture
             }
-            (Part::Settings | Part::Pin | Part::Keys | Part::Close, Button::Left) => {
+            (Part::Plugin | Part::Settings | Part::Pin | Part::Keys | Part::Close, Button::Left) => {
                 self.set_header_state(Some(part), Some(part));
                 PressAction::Capture
             }

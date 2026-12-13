@@ -21,6 +21,7 @@ import { onFxFrame, tele } from '../state/telemetry';
 import { openMenu, say, U, type PlugWin } from '../state/ui';
 import { keyMenu } from '../state/sidechain';
 import { closeEditor, editorOpen, isNoEditor, knownWithoutEditor, openEditor } from '../state/pluginWindows';
+import { flipToPlugin, isFlipped } from '../state/pluginHeader';
 import { dblCheck, moveWindow, track } from '../ui/drag';
 import { addFrameTask, fitCanvas, fonts } from '../ui/frameLoop';
 import { FXMETA } from '../ui/icons';
@@ -1235,6 +1236,7 @@ export function PluginBody(props: { id: Id; plugin?: PluginRef; instrument?: boo
   const [noEd, setNoEd] = createSignal(knownWithoutEditor(props.plugin));
   const toggleGui = () => {
     setGuiErr(null);
+    if (isFlipped(props.id)) return void flipToPlugin(props.id, () => {});
     if (editorOpen(props.id)) return void closeEditor(props.id);
     openEditor(props.id).catch(e => {
       if (isNoEditor(e)) return setNoEd(true);
@@ -1258,7 +1260,7 @@ export function PluginBody(props: { id: Id; plugin?: PluginRef; instrument?: boo
   effect(() => { void S.revision; if (err() && !loadErr()) load(); });
   // knobs turned in the plugin's own window: the list follows while both are open
   effect(() => {
-    if (!editorOpen(props.id)) return;
+    if (!editorOpen(props.id) || isFlipped(props.id)) return;
     const iv = window.setInterval(load, 1000);
     onCleanup(() => clearInterval(iv));
   });
@@ -1277,7 +1279,7 @@ export function PluginBody(props: { id: Id; plugin?: PluginRef; instrument?: boo
         {/* a plugin that is not loaded has no window to show: the reason is below */}
         <Show when={editors() && !loadErr()} fallback={<Show when={!loadErr()}><span class="note" style={{ flex: 'none' }} title={editorsWhy() ?? t('c.fx.guiNone')}>{t('c.fx.guiNoneShort')}</span></Show>}>
           <Show when={!noEd()} fallback={<span class="note" style={{ flex: 'none' }} title={t('c.fx.guiNoWindowTip')}>{t('c.fx.guiNoWindow')}</span>}>
-            <button class="smallbtn primary" style={{ height: '26px', padding: '0 12px' }} onClick={toggleGui}>{editorOpen(props.id) ? t('c.fx.guiClose') : t('c.fx.guiOpen')}</button>
+            <button class="smallbtn primary" style={{ height: '26px', padding: '0 12px' }} onClick={toggleGui}>{editorOpen(props.id) && !isFlipped(props.id) ? t('c.fx.guiClose') : t('c.fx.guiOpen')}</button>
           </Show>
         </Show>
         <span class="fxp-badge" style={{ flex: 'none' }}>{label()}</span>

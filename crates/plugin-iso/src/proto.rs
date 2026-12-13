@@ -317,6 +317,11 @@ pub mod ctrl_op {
     pub const SET_VISIBLE: u8 = 44;
     /// {tag u64, on u8}: the header's keyboard button (every key to the plugin).
     pub const SET_KEYS_TO_PLUGIN: u8 = 45;
+    /// {tag u64, flipped u8}: collapse the window to its header while the app's
+    /// settings panel docks at the returned rect ({x i32, y i32, w i32, h i32}
+    /// — the plugin area in screen device pixels); `false` restores it.
+    /// Error status when the window cannot flip (not embedded or not open).
+    pub const SET_FLIPPED: u8 = 46;
     /// No response; the worker exits after writing `FLAG_SHUT_DOWN`.
     pub const SHUTDOWN: u8 = 63;
 }
@@ -330,6 +335,11 @@ pub mod event_op {
     pub const KEY: u8 = 4; // {tag u64, code u16, down u8, shift u8, ctrl u8, alt u8, chars str}
     /// A `ChanEvent` — `chan_op` below.
     pub const CHAN: u8 = 5; // {tag u64, chan bytes}
+    /// The header's plugin-view icon: back to the plugin from the settings view.
+    pub const PLUGIN_VIEW: u8 = 6; // {tag u64}
+    /// A flipped window moved: {tag u64, x i32, y i32, w i32, h i32} — where its
+    /// settings panel should dock now (screen device pixels).
+    pub const MOVED: u8 = 7;
 }
 
 /// The `CHAN` event's `what` — the app's `plugin-chan` names, serialized
@@ -511,6 +521,11 @@ pub enum EventOut<'a> {
     /// The strip event plus the window's screen rect when it happened
     /// (`[i32::MIN; 4]` while the window is closed).
     Chan(u64, [i32; 4], &'a wave_plugin_windows::ChanEvent),
+    /// The header's plugin-view icon: back to the plugin from the settings view.
+    PluginView(u64),
+    /// A flipped window moved: its settings panel's docking rect in screen
+    /// device pixels.
+    Moved(u64, [i32; 4]),
 }
 
 /// The `event_ring` message for `e` (the mirror of the host's `decode_event`).
@@ -547,6 +562,17 @@ pub fn put_event(m: &mut Vec<u8>, e: &EventOut<'_>) {
                 put_u32(m, *v as u32);
             }
             put_chan(m, e);
+        }
+        EventOut::PluginView(tag) => {
+            m.push(event_op::PLUGIN_VIEW);
+            put_u64(m, *tag);
+        }
+        EventOut::Moved(tag, rect) => {
+            m.push(event_op::MOVED);
+            put_u64(m, *tag);
+            for v in rect {
+                put_u32(m, *v as u32);
+            }
         }
     }
 }
