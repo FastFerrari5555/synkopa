@@ -105,6 +105,28 @@ pub trait PluginFactory: Send + Sync {
     fn latency(&self, _fx_id: Id) -> Option<usize> {
         None
     }
+    /// Totals for process-isolated plugins (see `wave-plugin-iso`): blocks a
+    /// remote worker answered too late, worker deaths, successful respawns and
+    /// the last affected instance id. Polled by housekeeping into `Shared` for
+    /// the telemetry frame. Default: isolation off or nothing to report.
+    fn iso_stats(&self) -> IsoStats {
+        IsoStats::default()
+    }
+}
+
+/// Running totals for process-isolated plugins, surfaced in the telemetry frame
+/// the same way `sheds`/`hogged` are. `last_id` is the fx or channel id of the
+/// most recently crashed instance (0 while none).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct IsoStats {
+    /// Blocks a remote worker answered too late (silence went out instead).
+    pub late: u32,
+    /// Worker process deaths.
+    pub died: u32,
+    /// Workers that came back with the last saved state.
+    pub restarts: u32,
+    /// The last instance (fx or channel id) whose worker died.
+    pub last_id: u64,
 }
 
 pub struct NoPlugins;
@@ -2028,6 +2050,8 @@ impl Engine {
             self.refresh_plugin_latency();
         }
         let shared = self.shared();
+        // remote-plugin counters (late blocks, deaths, respawns) ride the telemetry frame
+        shared.set_iso(&self.factory.iso_stats());
         self.track_pat_take();
         let frame_parts;
         let mut take_capped = false;

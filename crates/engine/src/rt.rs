@@ -150,6 +150,15 @@ pub struct Shared {
     hogged: AtomicU32,
     /// The most recently hogged effect's id, 0 while none (telemetry).
     hog_id: AtomicU64,
+    /// Blocks a process-isolated plugin answered too late (telemetry; copied
+    /// from the factory's `IsoStats` by housekeeping).
+    iso_late: AtomicU32,
+    /// Plugin worker deaths since start (telemetry).
+    iso_died: AtomicU32,
+    /// Plugin workers respawned with their last state (telemetry).
+    iso_restarts: AtomicU32,
+    /// The most recently crashed instance's engine id, 0 while none (telemetry).
+    iso_id: AtomicU64,
 }
 
 /// A landed CC value as one atomic word: the value's bits, the low 8 bits of the reset
@@ -215,6 +224,10 @@ impl Shared {
             sheds: AtomicU32::new(0),
             hogged: AtomicU32::new(0),
             hog_id: AtomicU64::new(0),
+            iso_late: AtomicU32::new(0),
+            iso_died: AtomicU32::new(0),
+            iso_restarts: AtomicU32::new(0),
+            iso_id: AtomicU64::new(0),
         }
     }
     /// The packed value a learned binding on `cc` last landed (see [`pack_cc`]); `u64::MAX`
@@ -289,6 +302,30 @@ impl Shared {
     /// Id of the effect the hog watchdog last muted, 0 while none has.
     pub fn hog_id(&self) -> u64 {
         self.hog_id.load(Relaxed)
+    }
+    /// Blocks a process-isolated plugin answered too late (silence was emitted).
+    pub fn iso_late(&self) -> u32 {
+        self.iso_late.load(Relaxed)
+    }
+    /// Plugin worker deaths since start.
+    pub fn iso_died(&self) -> u32 {
+        self.iso_died.load(Relaxed)
+    }
+    /// Plugin workers successfully respawned with their last state.
+    pub fn iso_restarts(&self) -> u32 {
+        self.iso_restarts.load(Relaxed)
+    }
+    /// Engine id (fx or channel) of the last instance whose worker died.
+    pub fn iso_id(&self) -> u64 {
+        self.iso_id.load(Relaxed)
+    }
+    /// Refresh the isolated-plugin counters from the plugin factory's totals
+    /// (housekeeping thread; the audio thread never writes these).
+    pub fn set_iso(&self, s: &crate::engine::IsoStats) {
+        self.iso_late.store(s.late, Relaxed);
+        self.iso_died.store(s.died, Relaxed);
+        self.iso_restarts.store(s.restarts, Relaxed);
+        self.iso_id.store(s.last_id, Relaxed);
     }
     pub fn preview_pos(&self) -> f32 {
         fget(&self.preview_pos)

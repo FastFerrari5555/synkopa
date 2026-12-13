@@ -44,4 +44,15 @@ describe('realtime guard notices', () => {
     expect(lastMsg()).toContain('eq');
     expect(lastMsg()).toContain('Master');
   });
+
+  it('notices a plugin-worker death, once, naming the instance when known', () => {
+    vi.mocked(findFx).mockReturnValueOnce({ f: { type: 'plugin', plugin: { name: 'Crusher' } }, m: {} } as never);
+    vi.mocked(insName).mockReturnValueOnce('Channel 2');
+    noteRtGuard(0, 0, 0, 0, 0);
+    noteRtGuard(0, 0, 0, 1, 7);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(lastMsg()).toContain('Crusher');
+    noteRtGuard(0, 0, 0, 1, 7);
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
 });

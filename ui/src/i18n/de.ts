@@ -798,6 +798,8 @@ export const de: Record<keyof typeof en, string> = {
   "a.guard.shed": "Das Audio hat sich kurz stummgeschaltet — das Echtzeit-CPU-Budget war aufgebraucht (Überlast). Die Wiedergabe hält ihre Position; bei Wiederholung den Puffer vergrößern.",
   "a.guard.hog": "{name} auf {ins} hat sich stummgeschaltet — es hat den Audiothread überlastet. Schalten Sie dessen Bypass um, um es weiter zu nutzen.",
   "a.guard.both": "Das Audio hat sich kurz stummgeschaltet (das Echtzeit-CPU-Budget war aufgebraucht) — und {name} auf {ins} hat sich wegen Überlastung des Audiothreads stummgeschaltet. Schalten Sie dessen Bypass um, um es weiter zu nutzen.",
+  "a.guard.crash": "{name} auf {ins} ist abgestürzt — der Worker-Prozess ist gestorben, die Wiedergabe lief weiter.",
+  "a.guard.crashAnon": "Ein geladenes Plugin ist abgestürzt — der Worker-Prozess ist gestorben, die Wiedergabe lief weiter.",
   "a.tb.tapKbd": "Weiter TAP tippen",
   "a.tb.tapKeep": "Tap-Tempo — weiter im Takt tippen…",
   "a.tb.tapMenu": "Tap-Tempo",

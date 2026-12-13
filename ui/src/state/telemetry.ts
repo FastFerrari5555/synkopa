@@ -81,7 +81,7 @@ function onFrame() {
   const master = f.ins.get(0);
   if (master) noteMasterPeak(master.l, master.r, f.beat, f.patBeat);
   noteUnderruns(f.underruns);
-  noteRtGuard(f.sheds, f.hogged, f.hogId);
+  noteRtGuard(f.sheds, f.hogged, f.hogId, f.isoDied, f.isoId);
   noteCollisions(f.collisions);
   const settled = teleClock.lastAt - cmdAt > SETTLE_MS;
   if (settled && f.playing !== U.playing) setU('playing', f.playing);

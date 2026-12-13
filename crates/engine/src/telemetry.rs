@@ -164,5 +164,11 @@ pub fn frame(
     w.u32(shared.sheds());
     w.u32(shared.hogged());
     w.u64(shared.hog_id());
+    // trailing: process-isolated plugins — blocks a worker answered too late,
+    // worker deaths, respawns and the last crashed instance's id (0 = none)
+    w.u32(shared.iso_late());
+    w.u32(shared.iso_died());
+    w.u32(shared.iso_restarts());
+    w.u64(shared.iso_id());
     w.0
 }
