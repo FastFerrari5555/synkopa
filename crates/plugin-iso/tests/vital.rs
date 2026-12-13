@@ -54,3 +54,30 @@ fn vital_clap_instrument_spawns() {
     }
     eprintln!("worker pid: {:?}", handle.worker_pid());
 }
+
+/// Repro for "Open Pad Sampler" not running in isolation (`~/.vst3/OpenPadSampler.vst3`).
+#[test]
+fn open_pad_sampler_spawns() {
+    std::env::set_var(wave_plugin_iso::WORKER_BIN_ENV, WORKER);
+    let path = std::path::PathBuf::from(std::env::var("HOME").unwrap()).join(".vst3/OpenPadSampler.vst3");
+    let p = PluginRef {
+        format: PluginRef::VST3.into(),
+        path: path.to_string_lossy().into(),
+        cid: "48616D656C61746F697265506164735F".into(),
+        name: "Open Pad Sampler".into(),
+        vendor: "hamelatoire".into(),
+        state: None,
+    };
+    let (_inst, handle) = wave_plugin_iso::spawn_instrument(11, &p, &path.to_string_lossy(), None, 48_000.0, 512, false)
+        .expect("Open Pad Sampler worker should answer");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while handle.worker_pid().is_none() {
+        assert!(std::time::Instant::now() < end, "timed out waiting for the worker");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    eprintln!("worker pid: {:?} status: {:?}", handle.worker_pid(), handle.status());
+    eprintln!("has_editor: {:?}", handle.has_editor());
+    eprintln!("open_editor: {:?}", handle.open_editor("Open Pad Sampler", "test", 11));
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    eprintln!("is_editor_open: {:?} close: {:?}", handle.is_editor_open(), handle.close_editor());
+}

@@ -358,6 +358,11 @@ fn spawn_link(spec: &Spec, state: &[u8]) -> Result<Arc<LinkInner>, String> {
     let child = Command::new(exe)
         .env(WORKER_ENV, "1")
         .env(SHM_FD_ENV, region.fd().to_string())
+        // The worker's plugin windows are X11 — if the session exported
+        // EGL_PLATFORM=wayland, a plugin initialising GL for its editor (e.g.
+        // Open Pad Sampler's render thread) crashes in libwayland with a null
+        // wl_display. Pin Mesa to the X11 path in workers.
+        .env("EGL_PLATFORM", "x11")
         .spawn()
         .map_err(|e| format!("spawning the plugin worker: {e}"))?;
     let link = Arc::new(LinkInner { region, dead: AtomicBool::new(false), child: Mutex::new(child), req_mu: Mutex::new(()) });

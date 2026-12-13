@@ -701,7 +701,9 @@ impl Plugins {
                 Handle::Vst3(h) => h.has_editor(),
                 Handle::Clap(h) => h.has_editor(),
                 Handle::Lv2(h) => h.has_editor(),
-                Handle::Remote(h) => h.has_editor().unwrap_or(false),
+                // Propagate a worker error: collapsing it into NO_EDITOR would
+                // mark the cid editor-less permanently in the UI.
+                Handle::Remote(h) => h.has_editor()?,
             };
             if !has {
                 return Err(NO_EDITOR.into());
