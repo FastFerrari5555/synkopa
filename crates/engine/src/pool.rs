@@ -239,7 +239,9 @@ fn boost_priority() {
     #[cfg(target_os = "linux")]
     // 10 = audio-thread-priority's RT_PRIO_DEFAULT; the rtkit path only matters
     // when the user has no rtprio rlimit (it self-caps RLIMIT_RTTIME there).
-    if !crate::rt::promote_fifo(10) {
+    // `promote_fifo_top`: plugins put their own editor threads at RT priority —
+    // a dsp thread below them is preempted by the plugin's own GUI.
+    if !crate::rt::promote_fifo_top(10) {
         let _ = audio_thread_priority::promote_current_thread_to_real_time(512, 48_000);
     }
     #[cfg(target_os = "macos")]

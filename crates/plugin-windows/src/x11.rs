@@ -112,6 +112,22 @@ struct Win {
     border: Cell<u32>,
     /// The plugin's own window inside `embed`, once it appeared.
     client: Cell<XWindow>,
+    /// `parent` the frame is a child of: the app's window when the plugin is
+    /// embedded inside it (`embedded`), else the root window (a floating window).
+    parent: XWindow,
+    embedded: bool,
+}
+
+/// A move/resize the window manager cannot do — an embedded (child) window's
+/// header and border drags run it themselves: `dir` as in `resize_edge`, the
+/// pointer and geometry at the press (root coords; a child's deltas equal the
+/// screen's).
+#[derive(Clone, Copy)]
+struct Drag {
+    frame: XWindow,
+    dir: u32,
+    root0: (i32, i32),
+    geo0: (i32, i32, i32, i32),
 }
 
 struct Conn {
@@ -125,6 +141,8 @@ struct Conn {
     gc: u32,
     windows: RefCell<HashMap<XWindow, Rc<Win>>>,
     sources: RefCell<Vec<SourceKey>>,
+    /// The embedded window's own move/resize in flight (one at a time).
+    drag: RefCell<Option<Drag>>,
 }
 
 thread_local! {
@@ -222,6 +240,7 @@ fn connection() -> Result<Rc<Conn>, WindowError> {
         gc,
         windows: RefCell::new(HashMap::new()),
         sources: RefCell::new(Vec::new()),
+        drag: RefCell::new(None),
     });
     let fd = c.conn.stream().as_raw_fd();
     let weak = Rc::downgrade(&c);
@@ -312,9 +331,10 @@ pub(crate) fn create_window(
     events: Sender<WindowEvent>,
     ticks: Arc<AtomicU64>,
     owner: isize,
+    embed_parent: isize,
 ) -> Result<isize, WindowError> {
     let c = connection()?;
-    let made = make_window(&c, options, size, events, ticks, owner);
+    let made = make_window(&c, options, size, events, ticks, owner, embed_parent);
     if made.is_err() {
         release_if_idle(&c);
     }
@@ -328,6 +348,7 @@ fn make_window(
     events: Sender<WindowEvent>,
     ticks: Arc<AtomicU64>,
     owner: isize,
+    embed_parent: isize,
 ) -> Result<isize, WindowError> {
     let x = &c.conn;
     let a = &c.atoms;
@@ -336,10 +357,13 @@ fn make_window(
     let id = || x.generate_id().map_err(|e| err("generate_id", e));
     let (frame, header, embed) = (id()?, id()?, id()?);
     let hh = header_height(c);
+    // embedded: a child of the app's own window — it moves and minimises with
+    // the app and no window manager is involved (FL's plugin windows).
+    let (parent, embedded) = if embed_parent > 0 { (embed_parent as XWindow, true) } else { (c.root, false) };
     x.create_window(
         x11rb::COPY_DEPTH_FROM_PARENT,
         frame,
-        c.root,
+        parent,
         0,
         0,
         fw as u16,
@@ -405,16 +429,18 @@ fn make_window(
     }
     let title = options.title.as_bytes();
     let _ = x.change_property8(PropMode::REPLACE, frame, AtomEnum::WM_NAME, AtomEnum::STRING, title);
-    let _ = x.change_property8(PropMode::REPLACE, frame, a._NET_WM_NAME, a.UTF8_STRING, title);
     let _ = x.change_property8(PropMode::REPLACE, frame, AtomEnum::WM_CLASS, AtomEnum::STRING, b"wave-plugin\0WAVE\0");
-    let _ = x.change_property32(PropMode::REPLACE, frame, a.WM_PROTOCOLS, AtomEnum::ATOM, &[a.WM_DELETE_WINDOW]);
-    let _ = x.change_property32(PropMode::REPLACE, frame, a._NET_WM_PID, AtomEnum::CARDINAL, &[std::process::id()]);
-    let _ = x.change_property32(PropMode::REPLACE, frame, a._NET_WM_WINDOW_TYPE, AtomEnum::ATOM, &[a._NET_WM_WINDOW_TYPE_NORMAL]);
-    // no WM decorations: Synkopa's header is the title bar (flags = decorations, decorations = none)
-    let _ = x.change_property32(PropMode::REPLACE, frame, a._MOTIF_WM_HINTS, a._MOTIF_WM_HINTS, &[2, 0, 0, 0, 0]);
-    if owner > 0 {
-        // above the app window and minimised with it (an X11 session's GTK window only)
-        let _ = x.change_property32(PropMode::REPLACE, frame, a.WM_TRANSIENT_FOR, AtomEnum::WINDOW, &[owner as u32]);
+    if !embedded {
+        let _ = x.change_property8(PropMode::REPLACE, frame, a._NET_WM_NAME, a.UTF8_STRING, title);
+        let _ = x.change_property32(PropMode::REPLACE, frame, a.WM_PROTOCOLS, AtomEnum::ATOM, &[a.WM_DELETE_WINDOW]);
+        let _ = x.change_property32(PropMode::REPLACE, frame, a._NET_WM_PID, AtomEnum::CARDINAL, &[std::process::id()]);
+        let _ = x.change_property32(PropMode::REPLACE, frame, a._NET_WM_WINDOW_TYPE, AtomEnum::ATOM, &[a._NET_WM_WINDOW_TYPE_NORMAL]);
+        // no WM decorations: Synkopa's header is the title bar (flags = decorations, decorations = none)
+        let _ = x.change_property32(PropMode::REPLACE, frame, a._MOTIF_WM_HINTS, a._MOTIF_WM_HINTS, &[2, 0, 0, 0, 0]);
+        if owner > 0 {
+            // above the app window and minimised with it (an X11 session's GTK window only)
+            let _ = x.change_property32(PropMode::REPLACE, frame, a.WM_TRANSIENT_FOR, AtomEnum::WINDOW, &[owner as u32]);
+        }
     }
     x.map_subwindows(frame).map_err(|e| err("MapWindow", e))?;
     let w = Rc::new(Win {
@@ -426,6 +452,8 @@ fn make_window(
         size: Cell::new((fw, fh)),
         border: Cell::new(border),
         client: Cell::new(x11rb::NONE),
+        parent,
+        embedded,
     });
     w.state.embed.set(embed as isize);
     set_size_hints(c, &w, Some(size));
@@ -454,9 +482,11 @@ pub(crate) fn show_window(frame: isize) {
         let x = &c.conn;
         let _ = x.map_window(w.frame);
         let _ = x.configure_window(w.frame, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
-        // ask the window manager to bring it forward and give it focus (source: application)
-        let msg = ClientMessageEvent::new(32, w.frame, c.atoms._NET_ACTIVE_WINDOW, [1, CURRENT_TIME, 0, 0, 0]);
-        let _ = x.send_event(false, c.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, msg);
+        if !w.embedded {
+            // ask the window manager to bring it forward and give it focus (source: application)
+            let msg = ClientMessageEvent::new(32, w.frame, c.atoms._NET_ACTIVE_WINDOW, [1, CURRENT_TIME, 0, 0, 0]);
+            let _ = x.send_event(false, c.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, msg);
+        }
         let _ = x.flush();
     });
 }
@@ -472,6 +502,17 @@ pub(crate) fn hide_window(frame: isize) {
 /// Put the window's top-left corner at (`x`, `y`) on the screen.
 pub(crate) fn move_window(frame: isize, x: i32, y: i32) {
     with_win(frame, |c, w| {
+        // a child's coordinates are its parent's: translate the screen point
+        let (x, y) = if w.embedded {
+            c.conn
+                .translate_coordinates(c.root, w.parent, x as i16, y as i16)
+                .ok()
+                .and_then(|t| t.reply().ok())
+                .map(|t| (i32::from(t.dst_x), i32::from(t.dst_y)))
+                .unwrap_or((x, y))
+        } else {
+            (x, y)
+        };
         let _ = c.conn.configure_window(w.frame, &ConfigureWindowAux::new().x(x).y(y));
         let _ = c.conn.flush();
     });
@@ -507,7 +548,7 @@ pub(crate) fn refresh_header(frame: isize, f: &dyn Fn(&WindowState)) {
 pub(crate) fn set_always_on_top(frame: isize, pinned: bool) {
     with_win(frame, |c, w| {
         w.state.set_pinned_state(pinned);
-        send_above(c, w.frame, pinned);
+        send_above(c, w, pinned);
         paint(c, w);
     });
 }
@@ -515,15 +556,23 @@ pub(crate) fn set_always_on_top(frame: isize, pinned: bool) {
 /// The click's half: apply what the header's pin now says.
 fn apply_pin(c: &Rc<Conn>, w: &Rc<Win>) {
     let pinned = w.state.pinned();
-    send_above(c, w.frame, pinned);
+    send_above(c, w, pinned);
     paint(c, w);
 }
 
 /// Ask the window manager to keep (`set`) or stop keeping the frame above other windows
-/// (`_NET_WM_STATE`, source: application, `_NET_WM_STATE_ABOVE`).
-fn send_above(c: &Conn, frame: XWindow, set: bool) {
+/// (`_NET_WM_STATE`, source: application, `_NET_WM_STATE_ABOVE`); for an embedded window
+/// there is no window manager — it simply lands on top of its siblings (`set`) or back
+/// at the bottom.
+fn send_above(c: &Conn, w: &Win, set: bool) {
+    if w.embedded {
+        let _ =
+            c.conn.configure_window(w.frame, &ConfigureWindowAux::new().stack_mode(if set { StackMode::ABOVE } else { StackMode::BELOW }));
+        let _ = c.conn.flush();
+        return;
+    }
     let action = u32::from(set); // 0 = remove, 1 = add
-    let msg = ClientMessageEvent::new(32, frame, c.atoms._NET_WM_STATE, [action, c.atoms._NET_WM_STATE_ABOVE, 0, 0, 0]);
+    let msg = ClientMessageEvent::new(32, w.frame, c.atoms._NET_WM_STATE, [action, c.atoms._NET_WM_STATE_ABOVE, 0, 0, 0]);
     let _ = c.conn.send_event(false, c.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, msg);
     let _ = c.conn.flush();
 }
@@ -715,6 +764,72 @@ fn wm_drag(c: &Conn, w: &Win, root_x: i16, root_y: i16, direction: u32) {
     let _ = c.conn.send_event(false, c.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, msg);
 }
 
+/// Begin an embedded window's own move/resize (`direction` as `resize_edge`
+/// answers, or `MOVE`): the press's implicit pointer grab carries the drag.
+fn start_drag(c: &Conn, w: &Win, root_x: i16, root_y: i16, direction: u32) {
+    let Ok(g) = c.conn.get_geometry(w.frame) else { return };
+    let Ok(g) = g.reply() else { return };
+    c.drag.replace(Some(Drag {
+        frame: w.frame,
+        dir: direction,
+        root0: (i32::from(root_x), i32::from(root_y)),
+        geo0: (i32::from(g.x), i32::from(g.y), i32::from(g.width), i32::from(g.height)),
+    }));
+}
+
+/// The drag's geometry at `root_x`,`root_y` (parent coordinates, deltas equal
+/// the screen's). Left/top edges clamp against the frame's minimum size while
+/// keeping the far edge still.
+fn drag_rect(d: &Drag, min: (i32, i32), root_x: i32, root_y: i32) -> (i32, i32, i32, i32) {
+    let (dx, dy) = (root_x - d.root0.0, root_y - d.root0.1);
+    let (mut x, mut y, mut w, mut h) = d.geo0;
+    match d.dir {
+        MOVE => {
+            x += dx;
+            y += dy;
+        }
+        dir => {
+            if matches!(dir, SIZE_TOPLEFT | SIZE_LEFT | SIZE_BOTTOMLEFT) {
+                x += dx;
+                w -= dx;
+            }
+            if matches!(dir, SIZE_TOPLEFT | SIZE_TOP | SIZE_TOPRIGHT) {
+                y += dy;
+                h -= dy;
+            }
+            if matches!(dir, SIZE_TOPRIGHT | SIZE_RIGHT | SIZE_BOTTOMRIGHT) {
+                w += dx;
+            }
+            if matches!(dir, SIZE_BOTTOMRIGHT | SIZE_BOTTOM | SIZE_BOTTOMLEFT) {
+                h += dy;
+            }
+            let right = x + w;
+            let bottom = y + h;
+            w = w.max(min.0);
+            h = h.max(min.1);
+            if matches!(dir, SIZE_TOPLEFT | SIZE_LEFT | SIZE_BOTTOMLEFT) {
+                x = right - w;
+            }
+            if matches!(dir, SIZE_TOPLEFT | SIZE_TOP | SIZE_TOPRIGHT) {
+                y = bottom - h;
+            }
+        }
+    }
+    (x, y, w.max(min.0), h.max(min.1))
+}
+
+/// The pointer moved mid-drag: apply the new frame geometry (its
+/// `ConfigureNotify` flows through `layout` like a window-manager resize).
+fn drag_to(c: &Conn, w: &Win, root_x: i32, root_y: i32) {
+    let Some(d) = *c.drag.borrow() else { return };
+    if d.frame != w.frame {
+        return;
+    }
+    let min = frame_size(c, w.state.min_size, w.border.get());
+    let (x, y, fw, fh) = drag_rect(&d, (min.0 as i32, min.1 as i32), root_x, root_y);
+    let _ = c.conn.configure_window(w.frame, &ConfigureWindowAux::new().x(x).y(y).width(fw as u32).height(fh as u32));
+}
+
 fn set_header(c: &Conn, w: &Win, hover: Option<Part>, pressed: Option<Part>) {
     if w.state.set_header_state(hover, pressed) {
         paint(c, w);
@@ -797,18 +912,31 @@ fn dispatch(c: &Rc<Conn>, event: Event) {
                 None => (x, y),
             };
             if let Some(edge) = resize_edge(&w, border, fx, fy) {
-                return wm_drag(c, &w, e.root_x, e.root_y, edge);
+                // no window manager inside the app's: an embedded window resizes itself
+                if w.embedded {
+                    start_drag(c, &w, e.root_x, e.root_y, edge);
+                } else {
+                    wm_drag(c, &w, e.root_x, e.root_y, edge);
+                }
+                return;
             }
             if e.event != w.header {
                 return;
             }
+            // an embedded window is its own top level: a click raises and focuses it
+            if w.embedded {
+                let _ = c.conn.configure_window(w.frame, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
+                let _ = c.conn.set_input_focus(InputFocus::PARENT, w.frame, CURRENT_TIME);
+            }
             // the press's implicit grab keeps the pointer for a knob or box drag
             match w.state.pointer_down(w.size.get().0, x, y, scale_of(c.dpi.get()), Button::Left, mods_of(e.state)) {
+                PressAction::Move if w.embedded => start_drag(c, &w, e.root_x, e.root_y, MOVE),
                 PressAction::Move => wm_drag(c, &w, e.root_x, e.root_y, MOVE),
                 PressAction::Capture | PressAction::None => paint(c, &w),
             }
         }
         Event::ButtonRelease(e) if e.detail == 1 => {
+            c.drag.borrow_mut().take();
             let Some(w) = frame_of(c, e.event).filter(|w| w.header == e.event) else { return };
             // the header's top-left corner on the screen
             let origin = (i32::from(e.root_x) - i32::from(e.event_x), i32::from(e.root_y) - i32::from(e.event_y));
@@ -819,7 +947,15 @@ fn dispatch(c: &Rc<Conn>, event: Event) {
             }
         }
         Event::MotionNotify(e) => {
-            if let Some(w) = frame_of(c, e.event).filter(|w| w.header == e.event) {
+            if let Some(w) = frame_of(c, e.event) {
+                // the press's implicit grab delivers the drag's motion to the pressed part's window
+                if c.drag.borrow().is_some_and(|d| d.frame == w.frame) {
+                    drag_to(c, &w, i32::from(e.root_x), i32::from(e.root_y));
+                    return;
+                }
+                if w.header != e.event {
+                    return;
+                }
                 let (x, y) = (i32::from(e.event_x), i32::from(e.event_y));
                 if w.state.pointer_move(w.size.get().0, x, y, scale_of(c.dpi.get()), mods_of(e.state)) {
                     paint(c, &w);

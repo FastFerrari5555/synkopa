@@ -31,7 +31,7 @@ export interface LogicalRect { x: number; y: number; w: number; h: number }
  * coordinates, `view` that area's logical size). `insertShow`: the box double-clicked.
  */
 export type PluginChan =
-  | { id: Id; what: 'vol' | 'pan' | 'mix'; phase: 'start' | 'move' | 'end' | 'wheel' | 'reset'; value: number }
+  | { id: Id; what: 'vol' | 'pan' | 'mix' | 'pitch'; phase: 'start' | 'move' | 'end' | 'wheel' | 'reset'; value: number }
   | { id: Id; what: 'mute' | 'solo' }
   | { id: Id; what: 'insertStep'; phase: 'start' | 'move' | 'end' | 'wheel'; value: number }
   | { id: Id; what: 'insertMenu'; box: LogicalRect | null; window: LogicalRect | null; view: { w: number; h: number } | null }
@@ -41,8 +41,8 @@ export type PluginChan =
 export interface PluginStrip {
   /** The channel's LED (lit = audible); effects have none. */
   led?: boolean;
-  /** Pan, volume (instrument channels) or mix (effects): `pos` 0..1, the arc from `zero`. */
-  knobs: { ctl: 'pan' | 'vol' | 'mix'; label: string; pos: number; zero: number; text: string }[];
+  /** Pan, volume, transpose (instrument channels) or mix (effects): `pos` 0..1, the arc from `zero`. */
+  knobs: { ctl: 'pan' | 'vol' | 'mix' | 'pitch'; label: string; pos: number; zero: number; text: string }[];
   /** The mixer box: the insert's number, M for the master, — for "follows the clip's track" (`auto`). */
   insert?: { label: string; auto: boolean };
 }

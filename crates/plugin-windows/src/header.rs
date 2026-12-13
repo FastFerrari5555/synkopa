@@ -93,6 +93,8 @@ pub enum Ctl {
     Vol,
     /// An effect's dry / wet.
     Mix,
+    /// A channel's transpose in semitones.
+    Pitch,
 }
 
 impl Ctl {
@@ -102,6 +104,7 @@ impl Ctl {
             Ctl::Pan => "pan",
             Ctl::Vol => "vol",
             Ctl::Mix => "mix",
+            Ctl::Pitch => "pitch",
         }
     }
 
@@ -110,13 +113,14 @@ impl Ctl {
             "pan" => Ctl::Pan,
             "vol" => Ctl::Vol,
             "mix" => Ctl::Mix,
+            "pitch" => Ctl::Pitch,
             _ => return None,
         })
     }
 
     fn color(self) -> u32 {
         match self {
-            Ctl::Pan => PAN,
+            Ctl::Pan | Ctl::Pitch => PAN,
             Ctl::Vol | Ctl::Mix => ACCENT,
         }
     }

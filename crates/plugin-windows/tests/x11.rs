@@ -8,11 +8,16 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use std::sync::Mutex;
 use wave_plugin_windows::event_loop::{self, PollLoop};
 use wave_plugin_windows::{header, Label, Service, WindowEvent, WindowOptions, WindowSize};
+
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{ClientMessageEvent, ConnectionExt as _, CreateWindowAux, EventMask, WindowClass};
 use x11rb::protocol::xtest::ConnectionExt as _;
+
+/// XTEST moves the one real pointer: tests that fake input serialise on it.
+static POINTER: Mutex<()> = Mutex::new(());
 
 fn display() -> bool {
     let required = std::env::var_os("WAVE_REQUIRE_X11").is_some_and(|v| v == "1");
@@ -43,6 +48,7 @@ fn a_plugin_window_hosts_a_child_and_its_header_buttons_work() {
     if !display() {
         return;
     }
+    let _pointer = POINTER.lock().unwrap();
     let lp = PollLoop::new();
     event_loop::install(lp.clone());
     let service = Service::new();
@@ -125,6 +131,97 @@ fn a_plugin_window_hosts_a_child_and_its_header_buttons_work() {
     window.close().unwrap();
     assert!(!window.is_open());
     assert!(until(&lp, || lp.is_empty()), "the connection's loop sources go with the last window");
+    event_loop::uninstall();
+}
+
+#[test]
+fn an_embedded_window_is_a_child_of_its_parent_and_drags() {
+    if !display() {
+        return;
+    }
+    let _pointer = POINTER.lock().unwrap();
+    let lp = PollLoop::new();
+    event_loop::install(lp.clone());
+    let service = Service::new();
+    let asked = Rc::new(Cell::new(0_u64));
+    let a = Rc::clone(&asked);
+    service.set_settings_handler(Rc::new(move |tag| a.set(tag)));
+
+    // a stand-in for the app's main window
+    let (other, screen) = x11rb::connect(None).unwrap();
+    let root = other.setup().roots[screen].root;
+    let parent = other.generate_id().unwrap();
+    other
+        .create_window(
+            0,
+            parent,
+            root,
+            100,
+            100,
+            800,
+            600,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new().event_mask(EventMask::EXPOSURE),
+        )
+        .unwrap();
+    other.map_window(parent).unwrap();
+    other.flush().unwrap();
+
+    service.set_embed_parent(parent as isize);
+    let label = Label { title: "Embedded".into(), subtitle: "VST3".into(), tag: 77 };
+    let window = service.open_window(&WindowOptions::labelled(&label, WindowSize::new(320, 200))).expect("window");
+    window.show().unwrap();
+    let embed = window.native_handle() as u32;
+    assert!(until(&lp, || window.client_size().ok() == Some(WindowSize::new(320, 200))));
+
+    // the frame is a direct child of the app's stand-in window
+    let frame = other.query_tree(embed).unwrap().reply().unwrap().parent;
+    assert_eq!(other.query_tree(frame).unwrap().reply().unwrap().parent, parent, "the frame embeds into the app's window");
+    let (x0, y0) = {
+        let g = other.get_geometry(frame).unwrap().reply().unwrap();
+        (i32::from(g.x), i32::from(g.y))
+    };
+
+    // a drag on the header's title area moves the window inside the parent
+    let at = other.translate_coordinates(frame, root, 0, 0).unwrap().reply().unwrap();
+    let (hx, hy) = (at.dst_x + 20, at.dst_y + header::HEIGHT as i16 / 2);
+    other.xtest_fake_input(6, 0, 0, root, hx, hy, 0).unwrap();
+    other.xtest_fake_input(4, 1, 0, root, 0, 0, 0).unwrap();
+    other.xtest_fake_input(6, 0, 0, root, hx + 60, hy + 30, 0).unwrap();
+    other.flush().unwrap();
+    assert!(
+        until(&lp, || other.get_geometry(frame).unwrap().reply().map(|g| (i32::from(g.x), i32::from(g.y))).ok()
+            == Some((x0 + 60, y0 + 30))),
+        "the drag moves the window by the pointer delta"
+    );
+    other.xtest_fake_input(5, 1, 0, root, 0, 0, 0).unwrap();
+    other.flush().unwrap();
+
+    // the gear still reports the tag; the window hides and shows inside the parent
+    let g = other.get_geometry(frame).unwrap().reply().unwrap();
+    let (cx, cy) = {
+        let at = other.translate_coordinates(frame, root, 0, 0).unwrap().reply().unwrap();
+        (at.dst_x + i16::try_from(g.width).unwrap() - 45, at.dst_y + 14)
+    };
+    other.xtest_fake_input(6, 0, 0, root, cx, cy, 0).unwrap();
+    other.xtest_fake_input(4, 1, 0, root, 0, 0, 0).unwrap();
+    other.xtest_fake_input(5, 1, 0, root, 0, 0, 0).unwrap();
+    other.flush().unwrap();
+    assert!(until(&lp, || asked.get() == 77), "the gear reports the window's tag");
+
+    service.set_visible(77, false, None).unwrap();
+    let unmapped = |other: &x11rb::rust_connection::RustConnection| {
+        other.get_window_attributes(frame).unwrap().reply().unwrap().map_state == x11rb::protocol::xproto::MapState::UNMAPPED
+    };
+    assert!(until(&lp, || unmapped(&other)), "hidden unmaps");
+    service.set_visible(77, true, Some((140, 160))).unwrap();
+    assert!(until(&lp, || window.client_size().ok() == Some(WindowSize::new(320, 200)) && !unmapped(&other)));
+    assert_eq!(other.get_geometry(frame).unwrap().reply().map(|g| (g.x, g.y)).ok(), Some((40, 60)), "set_visible moves the child");
+
+    window.close().unwrap();
+    assert!(!window.is_open());
     event_loop::uninstall();
 }
 

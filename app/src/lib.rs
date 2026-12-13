@@ -2117,14 +2117,24 @@ async fn plugin_editor_open(app: St<'_>, fx_id: u64) -> R<bool> {
 /// What the strip in the header of the plugin window of `fx_id` shows (`null`: none): the UI
 /// pushes it whenever the channel or effect changes. Answers `plugin-chan`.
 #[tauri::command]
-async fn plugin_header_state(handle: AppHandle, fx_id: u64, state: Option<plugin_header::StripDto>) -> R<()> {
+async fn plugin_header_state(app: St<'_>, handle: AppHandle, fx_id: u64, state: Option<plugin_header::StripDto>) -> R<()> {
+    if let Some(r) = app.plugins.remote_handle(fx_id) {
+        return r.set_strip(fx_id, state.map(plugin_header::StripDto::into_strip).as_ref());
+    }
     plugin_header::set_state(&handle, fx_id, state)
 }
 
 /// The plugin window of `fx_id` in the main window's logical client coordinates (`rect`), and
 /// that area's logical size (`view`); `null` when it is not open.
 #[tauri::command]
-async fn plugin_editor_rect(handle: AppHandle, fx_id: u64) -> R<Option<Value>> {
+async fn plugin_editor_rect(app: St<'_>, handle: AppHandle, fx_id: u64) -> R<Option<Value>> {
+    if let Some(r) = app.plugins.remote_handle(fx_id) {
+        let Some((x, y, w, h)) = r.window_rect(fx_id)? else { return Ok(None) };
+        let Some(main) = plugin_header::on_ui(&handle, plugin_header::MainArea::of)? else {
+            return Err("no main window".into());
+        };
+        return Ok(Some(json!({ "rect": main.to_logical(x, y, w, h), "view": { "w": main.w, "h": main.h } })));
+    }
     plugin_header::editor_rect(&handle, fx_id)
 }
 
@@ -2132,7 +2142,17 @@ async fn plugin_editor_rect(handle: AppHandle, fx_id: u64) -> R<Option<Value>> {
 /// (the main window's logical client coordinates): the header's gear flips between it and
 /// Synkopa's settings window. Whether the window is open.
 #[tauri::command]
-async fn plugin_editor_show(handle: AppHandle, fx_id: u64, visible: bool, x: Option<f64>, y: Option<f64>) -> R<bool> {
+async fn plugin_editor_show(app: St<'_>, handle: AppHandle, fx_id: u64, visible: bool, x: Option<f64>, y: Option<f64>) -> R<bool> {
+    if let Some(r) = app.plugins.remote_handle(fx_id) {
+        let at = match x.zip(y) {
+            Some((x, y)) => Some(
+                plugin_header::on_ui(&handle, move |a| plugin_header::MainArea::of(a).map(|m| m.to_screen(x, y)))?
+                    .ok_or("no main window")?,
+            ),
+            None => None,
+        };
+        return r.set_visible(fx_id, visible, at);
+    }
     plugin_header::editor_show(&handle, fx_id, visible, x.zip(y))
 }
 
@@ -2872,6 +2892,8 @@ fn start_app(tapp: &mut tauri::App, boot: Arc<boot::Boot>, reopen_last: bool) {
     #[cfg(target_os = "linux")]
     if let Some(xid) = tapp.get_webview_window("main").and_then(|w| plugin_loop::owner_xid(&w)) {
         plugin_windows.set_owner_window(xid as isize);
+        // plugin windows live inside the app's (FL): the X11 backend embeds them
+        plugin_windows.set_embed_parent(xid as isize);
     }
     // the gear in a plugin window's header: Synkopa's own window for that effect or channel
     let sh = tapp.handle().clone();

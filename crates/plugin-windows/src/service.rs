@@ -397,6 +397,9 @@ pub struct Service {
     /// The application window plugin windows belong to (0 = none): they stay above it,
     /// minimise with it and come up in front of it however the click reached the app.
     owner_window: std::sync::atomic::AtomicIsize,
+    /// The window plugin windows embed into as children (0 = they float): the FL
+    /// model — the plugin window lives inside the app. X11 only for now.
+    embed_parent: std::sync::atomic::AtomicIsize,
 }
 
 impl Default for Service {
@@ -414,6 +417,7 @@ impl Service {
             next_id: AtomicU64::new(1),
             registry: Arc::new(Mutex::new(Vec::new())),
             owner_window: std::sync::atomic::AtomicIsize::new(0),
+            embed_parent: std::sync::atomic::AtomicIsize::new(0),
         }
     }
 
@@ -422,6 +426,19 @@ impl Service {
     /// came through another process (a webview), and it would hide behind the app later.
     pub fn set_owner_window(&self, handle: isize) {
         self.owner_window.store(handle, Ordering::Relaxed);
+    }
+
+    /// Plugin windows opened from now on are embedded into the window `handle` (an X11
+    /// `XID`; other platforms ignore it): children of the app's window that move and
+    /// minimise with it, dragged by their header's title area and resized by their
+    /// borders as before. `0` leaves them floating. Linux only.
+    pub fn set_embed_parent(&self, handle: isize) {
+        self.embed_parent.store(handle, Ordering::Relaxed);
+    }
+
+    /// The window plugin windows embed into ([`set_embed_parent`](Self::set_embed_parent)); 0 = none.
+    pub fn embed_parent(&self) -> isize {
+        self.embed_parent.load(Ordering::Relaxed)
     }
 
     /// What a click on a header's gear does: called on the UI thread with the window's
@@ -535,7 +552,14 @@ impl Service {
         let size = options.size.clamped();
         let (sender, receiver) = channel();
         let ticks = Arc::new(AtomicU64::new(0));
-        let hwnd = backend::create_window(options, size, sender, Arc::clone(&ticks), self.owner_window.load(Ordering::Relaxed))?;
+        let hwnd = backend::create_window(
+            options,
+            size,
+            sender,
+            Arc::clone(&ticks),
+            self.owner_window.load(Ordering::Relaxed),
+            self.embed_parent.load(Ordering::Relaxed),
+        )?;
 
         let id = WindowId(self.next_id.fetch_add(1, Ordering::Relaxed));
         self.registry.lock().push((id, hwnd));

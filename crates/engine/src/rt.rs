@@ -93,8 +93,42 @@ pub fn promote_fifo(prio: i32) -> bool {
     unsafe { libc::sched_setscheduler(0, libc::SCHED_FIFO, &param) == 0 }
 }
 
+/// The highest `SCHED_FIFO` priority this process may take, falling back to
+/// `fallback`: plugins give their own GUI/timer threads realtime priority
+/// (JUCE's `startRealtimeThread`), and a dsp thread below them is preempted by
+/// the plugin's own editor. An equal priority already can't be preempted —
+/// a same-priority thread only runs when this one yields — so the audio thread
+/// asks for as much as the rlimit allows.
+#[cfg(target_os = "linux")]
+pub fn promote_fifo_top(fallback: i32) -> bool {
+    let max = rtprio_max().unwrap_or(fallback);
+    for prio in [max, 50, 25, fallback] {
+        if promote_fifo(prio) {
+            return true;
+        }
+    }
+    false
+}
+
+/// `RLIMIT_RTPRIO` as a sched priority, when finite.
+#[cfg(target_os = "linux")]
+fn rtprio_max() -> Option<i32> {
+    let mut lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_RTPRIO, &mut lim) != 0 || lim.rlim_cur == libc::RLIM_INFINITY || lim.rlim_cur == 0 {
+            return None;
+        }
+    }
+    i32::try_from(lim.rlim_cur).ok().filter(|&p| p > 0)
+}
+
 #[cfg(not(target_os = "linux"))]
 pub fn promote_fifo(_prio: i32) -> bool {
+    false
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn promote_fifo_top(_fallback: i32) -> bool {
     false
 }
 
@@ -2693,6 +2727,7 @@ impl Rt {
                     let tl = &*self.timeline;
                     if let Some(i) = tl.chans.iter().position(|c| c.id == chan) {
                         let ch = &tl.chans[i];
+                        let xkey = key.saturating_add_signed(ch.func.transpose);
                         // the channel plays OUT: a short blip over MIDI (held sounds audition
                         // as a 0.35 s note, like the local one)
                         if let Some(och) = ch.midi_out {
@@ -2704,13 +2739,13 @@ impl Rt {
                                     self.sr,
                                     0,
                                     chan,
-                                    crate::midi::MidiOutEv::note_on(och, key, v),
+                                    crate::midi::MidiOutEv::note_on(och, xkey, v),
                                 )
                             {
                                 self.mout_offs.push((
                                     self.abs_frames + (len * self.sr) as u64,
                                     chan,
-                                    crate::midi::MidiOutEv::note_off(och, key),
+                                    crate::midi::MidiOutEv::note_off(och, xkey),
                                 ));
                             }
                             return;
@@ -2726,7 +2761,7 @@ impl Rt {
                                 plugs: &mut self.plugs,
                                 sr: self.sr,
                             };
-                            if self.live.key_down(&mut o, &tl.chans, i, Dest::Insert(ins), key, vel, Some(len), bps) {
+                            if self.live.key_down(&mut o, &tl.chans, i, Dest::Insert(ins), xkey, vel, Some(len), bps) {
                                 return;
                             }
                         }
@@ -2753,10 +2788,12 @@ impl Rt {
                     if on {
                         if let Some(i) = tl.chans.iter().position(|c| c.id == chan) {
                             let ch = &tl.chans[i];
+                            // the key range filters the played key; the transpose shifts what sounds
+                            let xkey = key.saturating_add_signed(ch.func.transpose);
                             // the channel plays OUT: the key leaves as MIDI instead of a voice
                             if let Some(och) = ch.midi_out {
                                 let v = (vel * 127.0).round().clamp(1.0, 127.0) as u8;
-                                mout(&mut self.midi_out_tx, self.block_t0, self.sr, 0, chan, crate::midi::MidiOutEv::note_on(och, key, v));
+                                mout(&mut self.midi_out_tx, self.block_t0, self.sr, 0, chan, crate::midi::MidiOutEv::note_on(och, xkey, v));
                                 return;
                             }
                             // never through an unrelated armed track: a vocal chain (compressor, pitch
@@ -2777,24 +2814,28 @@ impl Rt {
                                     plugs: &mut self.plugs,
                                     sr: self.sr,
                                 };
-                                if self.live.key_down(&mut o, &tl.chans, i, Dest::Insert(ins), key, vel, None, bps) {
+                                if self.live.key_down(&mut o, &tl.chans, i, Dest::Insert(ins), xkey, vel, None, bps) {
                                     return;
                                 }
                             }
                             self.voices.taps.push(Dest::Insert(ins), 0);
                             if ch.kind == VoiceKind::Synth {
                                 if let Some(s) = self.synths.get(chan) {
-                                    s.key_down(key, vel, Dest::Insert(ins));
+                                    s.key_down(xkey, vel, Dest::Insert(ins));
                                 }
                             } else if ch.kind == VoiceKind::Plugin {
                                 if let Some(s) = self.plugs.get(chan) {
-                                    s.key_down(key, vel, Dest::Insert(ins));
+                                    s.key_down(xkey, vel, Dest::Insert(ins));
                                 }
                             } else {
-                                self.voices.note_on(ch, i, Dest::Insert(ins), key, vel);
+                                self.voices.note_on(ch, i, Dest::Insert(ins), xkey, vel);
                             }
                         }
                     } else {
+                        // shifted the same as the down, so it releases what the down started
+                        // (a transpose change mid-hold can orphan a note — MidiOff clears it)
+                        let key =
+                            tl.chans.iter().find(|c| c.id == chan).map(|ch| key.saturating_add_signed(ch.func.transpose)).unwrap_or(key);
                         // a routed channel's key-up leaves as MIDI (no local voice to release)
                         if let Some(ch) = tl.chans.iter().find(|c| c.id == chan) {
                             if let Some(och) = ch.midi_out {
@@ -4362,6 +4403,8 @@ pub(crate) fn play(
     if !crate::chanfunc::in_range(&ch.func, key) {
         return;
     }
+    // the range filters the played key; the channel's transpose shifts what sounds
+    let key = key.saturating_add_signed(ch.func.transpose);
     voices.taps.push(dest, delay);
     // mono: the new note stops what the channel sounds (a synth or plugin channel's pattern
     // notes are cut short when the timeline is built: see `chanfunc::apply`)

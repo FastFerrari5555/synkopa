@@ -1257,6 +1257,8 @@ export const de: Record<keyof typeof en, string> = {
   "b.fn.gearOff": "Funktionen: Tastenbereich, Mono und Glide, Arpeggiator, Echo, Swing · erneut klicken = Instrument",
   "b.fn.keys": "Tasten",
   "b.fn.keysTip": "Die Tasten, die dieser Kanal spielt: Noten außerhalb des Bereichs bleiben stumm",
+  "b.fn.transpose": "Transponieren",
+  "b.fn.transposeTip": "Jede Note um so viele Halbtöne verschoben, nachdem der Tastaturbereich sie gefiltert hat",
   "b.fn.from": "Von",
   "b.fn.to": "bis",
   "b.fn.allKeys": "Alle Tasten",

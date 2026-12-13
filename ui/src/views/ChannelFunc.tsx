@@ -23,7 +23,7 @@ export const funcOf = (c: Channel): ChanFunc => {
 /** Whether any function changes how the channel's notes play (the tab's light). */
 export function funcActive(c: Channel): boolean {
   const f = funcOf(c);
-  return f.keyLo > 0 || f.keyHi < 127 || f.mono || f.arp.mode > 0 || f.echo.on || f.swing > 0;
+  return f.keyLo > 0 || f.keyHi < 127 || f.transpose !== 0 || f.mono || f.arp.mode > 0 || f.echo.on || f.swing > 0;
 }
 /** The key range for the keyboard, when the channel does not play every key. */
 export const funcRange = (c: Channel): readonly [number, number] | undefined => {
@@ -92,6 +92,11 @@ export function FunctionsPage(props: { channel: () => Channel; cut?: JSX.Element
           </Show>
         </div>
         <KeyRange lo={() => f().keyLo} hi={() => f().keyHi} commit={(lo, hi, g) => g.update([op({ keyLo: lo, keyHi: hi })])} />
+        <div class="fnbody">
+          {knob({ key: 'transpose', label: 'b.fn.transpose', title: 'b.fn.transposeTip', position: () => (f().transpose + 48) / 96,
+            text: () => (f().transpose === 0 ? '0' : (f().transpose > 0 ? '+' : '−') + Math.abs(f().transpose)),
+            patch: v => ({ transpose: Math.round(clamp(v, 0, 1) * 96 - 48) }), def: 0.5 })}
+        </div>
       </div>
 
       <div class="fncards">

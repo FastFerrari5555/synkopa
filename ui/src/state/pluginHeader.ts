@@ -9,7 +9,7 @@
 // does the reverse. Closing either closes the channel's window entirely.
 import { createDetachedRoot, createSignal, effect } from '../lib/reactive';
 import { be, type PluginChan, type PluginStrip } from '../api/backend';
-import { VOL_UNITY, type AutoTarget, type Channel, type Id, type Op } from '../api/types';
+import { VOL_UNITY, chanFuncDefault, type AutoTarget, type Channel, type Id, type Op } from '../api/types';
 import { clamp, panText, volText } from '../lib/format';
 import { t } from '../lib/i18n';
 import { autoDisplay, autoTweak, autoWheel, type Tweak } from './automation';
@@ -35,17 +35,23 @@ function chanChoice(c: Channel): InsertChoice {
   };
 }
 
+/** The header pitch knob's span in semitones (engine `ChanFunc.transpose`). */
+export const PITCH_SEMIS = 48;
+const pitchText = (s: number) => (s === 0 ? '0' : (s > 0 ? '+' : '−') + Math.abs(s));
+
 /** What the header's strip shows for a plugin channel or a plugin effect (null: neither). */
 export function headerStrip(id: Id): PluginStrip | null {
   const c = chanById(id);
   if (c?.kind === 'plugin') {
     const vol = autoDisplay({ kind: 'chanVol', id }) ?? c.vol;
     const pan = autoDisplay({ kind: 'chanPan', id }) ?? c.pan;
+    const tr = c.func?.transpose ?? 0;
     return {
       led: chanAudible(c, channels()),
       knobs: [
         { ctl: 'pan', label: t('d.smp.k.pan'), pos: (pan + 1) / 2, zero: 0.5, text: panText(pan) },
         { ctl: 'vol', label: t('d.smp.k.vol'), pos: vol, zero: 0, text: volText(vol) },
+        { ctl: 'pitch', label: t('b.fn.transpose'), pos: (tr + PITCH_SEMIS) / (2 * PITCH_SEMIS), zero: 0.5, text: pitchText(tr) },
       ],
       insert: { label: insertBoxLabel(chanChoice(c)), auto: c.insert == null },
     };
@@ -60,8 +66,8 @@ export function headerStrip(id: Id): PluginStrip | null {
 }
 
 /** A knob of the strip as the app's own knob commits it. */
-interface KnobSpec { target: AutoTarget; label: string; ops: (v: number) => Op[]; def: number; say: (v: number) => string }
-function knobSpec(id: Id, what: 'vol' | 'pan' | 'mix'): KnobSpec | null {
+interface KnobSpec { target: AutoTarget | null; label: string; ops: (v: number) => Op[]; def: number; say: (v: number) => string }
+function knobSpec(id: Id, what: 'vol' | 'pan' | 'mix' | 'pitch'): KnobSpec | null {
   if (what === 'mix') {
     const ff = findFx(id);
     if (!ff) return null;
@@ -74,6 +80,15 @@ function knobSpec(id: Id, what: 'vol' | 'pan' | 'mix'): KnobSpec | null {
   const c = chanById(id);
   if (!c) return null;
   const live = () => chanById(id) ?? c;
+  if (what === 'pitch') {
+    // the channel's transpose: not automatable (a static target, like the key range)
+    const toSemi = (v: number) => Math.round(clamp(v, 0, 1) * 2 * PITCH_SEMIS - PITCH_SEMIS);
+    return {
+      target: null, label: t('b.fn.transpose'), def: 0.5,
+      ops: v => [chanOp(live(), { func: { ...chanFuncDefault(), ...live().func, transpose: toSemi(v) } })],
+      say: v => c.name + ' · ' + t('b.fn.transpose').toLowerCase() + ' ' + pitchText(toSemi(v)),
+    };
+  }
   if (what === 'vol') {
     return {
       target: { kind: 'chanVol', id }, label: t('b.cw.volCh'), def: VOL_UNITY,
@@ -108,7 +123,7 @@ function routed(p: InsertChoice, id: Id | null) {
 /** Commit what the strip of a plugin window's header reported. */
 export function onPluginChan(e: PluginChan) {
   switch (e.what) {
-    case 'vol': case 'pan': case 'mix': {
+    case 'vol': case 'pan': case 'mix': case 'pitch': {
       const k = knobSpec(e.id, e.what);
       if (!k) return;
       const key = e.id + ':' + e.what;

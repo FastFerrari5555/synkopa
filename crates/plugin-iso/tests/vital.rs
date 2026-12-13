@@ -77,8 +77,34 @@ fn open_pad_sampler_spawns() {
     }
     eprintln!("worker pid: {:?} status: {:?}", handle.worker_pid(), handle.status());
     eprintln!("has_editor: {:?}", handle.has_editor());
-    eprintln!("open_editor: {:?}", handle.open_editor("Open Pad Sampler", "test", 11));
+    eprintln!("open_editor: {:?}", handle.open_editor("Open Pad Sampler", "test", 11, 0));
     std::thread::sleep(std::time::Duration::from_secs(2));
+    eprintln!("is_editor_open: {:?} close: {:?}", handle.is_editor_open(), handle.close_editor());
+}
+
+/// Open Vital CLAP's editor in a worker and hold it: watch the worker's threads.
+#[test]
+fn vital_clap_editor_open() {
+    std::env::set_var(wave_plugin_iso::WORKER_BIN_ENV, WORKER);
+    let p = PluginRef {
+        format: PluginRef::CLAP.into(),
+        path: "/usr/lib/clap/Vital.clap".into(),
+        cid: "audio.vital.synth".into(),
+        name: "Vital".into(),
+        vendor: "Vital Audio".into(),
+        state: None,
+    };
+    let (_inst, handle) = wave_plugin_iso::spawn_instrument(12, &p, "/usr/lib/clap/Vital.clap", None, 48_000.0, 512, false)
+        .expect("CLAP Vital worker should answer");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while handle.worker_pid().is_none() {
+        assert!(std::time::Instant::now() < end, "timed out waiting for the worker");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    eprintln!("worker pid: {:?}", handle.worker_pid());
+    eprintln!("has_editor: {:?}", handle.has_editor());
+    eprintln!("open_editor: {:?}", handle.open_editor("Vital", "test", 12, 0));
+    std::thread::sleep(std::time::Duration::from_secs(20));
     eprintln!("is_editor_open: {:?} close: {:?}", handle.is_editor_open(), handle.close_editor());
 }
 

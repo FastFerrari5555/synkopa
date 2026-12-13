@@ -206,7 +206,10 @@ fn dsp_loop(shm: &mut IsoShm, mut hosted: Hosted) {
     // held, rtkit otherwise (that path self-caps RLIMIT_RTTIME, and
     // worker_main's raise_rttime already lifted the inherited soft bound, so
     // re-capping here would resurrect the fuse for any Wine host we spawn).
-    if !wave_engine::rt::promote_fifo(10) {
+    // `promote_fifo_top`: a hosted plugin can give its own GUI/timer threads
+    // realtime priority (JUCE does) — the dsp thread below them is preempted by
+    // the editor, and every round-trip it misses lands as silence in the host.
+    if !wave_engine::rt::promote_fifo_top(10) {
         let _ = audio_thread_priority::promote_current_thread_to_real_time(512, 48_000);
     }
     let mut last_served = 0u64;
@@ -350,7 +353,7 @@ fn ctrl_loop(
     parent: u32,
 ) -> i32 {
     let shm = unsafe { &mut *shm };
-    let mut windows: Option<wave_plugin_windows::Service> = None;
+    let mut windows: Option<std::rc::Rc<wave_plugin_windows::Service>> = None;
     let mut buf = Vec::with_capacity(4096);
     loop {
         while let Ok(job) = rx.try_recv() {
@@ -369,8 +372,66 @@ fn ctrl_loop(
     }
 }
 
+/// The window service, created on first use, with the header's events
+/// forwarded into `event_ring` (the host emits them as the app's `plugin-*`).
+fn service(
+    windows: &mut Option<std::rc::Rc<wave_plugin_windows::Service>>,
+    shm: *mut IsoShm,
+) -> &std::rc::Rc<wave_plugin_windows::Service> {
+    windows.get_or_insert_with(|| {
+        let w = std::rc::Rc::new(wave_plugin_windows::Service::new());
+        install_window_handlers(&w, shm);
+        w
+    })
+}
+
+/// A header event into `event_ring`; drops when the host is gone or flooded.
+fn push_event(shm: *mut IsoShm, m: &[u8]) {
+    if !unsafe { &mut *shm }.event_ring.write_msg(m) {
+        log::warn!("plugin-iso worker: the window event ring is full — dropping an event");
+    }
+}
+
+/// What the header's gear, pin, keyboard button and strip do here: serialized
+/// into `event_ring`; the host re-emits them as the same `plugin-*` events its
+/// own window service raises for in-process plugins.
+fn install_window_handlers(w: &std::rc::Rc<wave_plugin_windows::Service>, shm: *mut IsoShm) {
+    w.set_settings_handler(std::rc::Rc::new(move |tag| {
+        let mut m = Vec::new();
+        put_event(&mut m, &EventOut::Settings(tag));
+        push_event(shm, &m);
+    }));
+    w.set_pinned_handler(std::rc::Rc::new(move |tag, pinned| {
+        let mut m = Vec::new();
+        put_event(&mut m, &EventOut::Pin(tag, pinned));
+        push_event(shm, &m);
+    }));
+    w.set_keys_to_plugin_handler(std::rc::Rc::new(move |tag, on| {
+        let mut m = Vec::new();
+        put_event(&mut m, &EventOut::KeysToPlugin(tag, on));
+        push_event(shm, &m);
+    }));
+    w.set_key_handler(std::rc::Rc::new(move |k: &wave_plugin_windows::KeyEvent| {
+        let mut m = Vec::new();
+        put_event(&mut m, &EventOut::Key(k));
+        push_event(shm, &m);
+    }));
+    let w2 = w.clone();
+    w.set_channel_handler(std::rc::Rc::new(move |tag, e| {
+        let rect = w2.window_rect(tag).map(|(x, y, w, h)| [x, y, w, h]).unwrap_or([i32::MIN; 4]);
+        let mut m = Vec::new();
+        put_event(&mut m, &EventOut::Chan(tag, rect, e));
+        push_event(shm, &m);
+    }));
+}
+
 /// One control message → a `resp_ring` answer. `true` on `SHUTDOWN` (leave).
-fn serve_ctrl(shm: &mut IsoShm, handle: &HostedHandle, msg: &[u8], windows: &mut Option<wave_plugin_windows::Service>) -> bool {
+fn serve_ctrl(
+    shm: &mut IsoShm,
+    handle: &HostedHandle,
+    msg: &[u8],
+    windows: &mut Option<std::rc::Rc<wave_plugin_windows::Service>>,
+) -> bool {
     let (op, mut r) = (msg[0], Read::new(&msg[1..]));
     let req_id = r.u32().unwrap_or(0);
     if op == ctrl_op::SHUTDOWN {
@@ -379,12 +440,19 @@ fn serve_ctrl(shm: &mut IsoShm, handle: &HostedHandle, msg: &[u8], windows: &mut
         }
         return true;
     }
-    let (status, data) = run_ctrl(handle, op, r, windows);
+    let (status, data) = run_ctrl(handle, op, r, windows, shm);
     respond(shm, req_id, status, &data);
     false
 }
 
-fn run_ctrl(handle: &HostedHandle, op: u8, mut r: Read<'_>, windows: &mut Option<wave_plugin_windows::Service>) -> (i32, Vec<u8>) {
+fn run_ctrl(
+    handle: &HostedHandle,
+    op: u8,
+    mut r: Read<'_>,
+    windows: &mut Option<std::rc::Rc<wave_plugin_windows::Service>>,
+    shm: &mut IsoShm,
+) -> (i32, Vec<u8>) {
+    let shm_p = shm as *mut IsoShm;
     let one = |v: bool| vec![v as u8];
     match op {
         ctrl_op::GET_STATE => match get_state(handle) {
@@ -406,13 +474,18 @@ fn run_ctrl(handle: &HostedHandle, op: u8, mut r: Read<'_>, windows: &mut Option
         ctrl_op::HAS_EDITOR => (0, one(has_editor(handle))),
         ctrl_op::IS_EDITOR_OPEN => (0, one(is_editor_open(handle))),
         ctrl_op::OPEN_EDITOR => {
-            let Some(tag) = r.u64() else { return (1, b"short message".to_vec()) };
+            let (Some(tag), Some(embed_xid)) = (r.u64(), r.u64()) else {
+                return (1, b"short message".to_vec());
+            };
             let (Some(title), Some(subtitle)) = (r.str(), r.str()) else {
                 return (1, b"short message".to_vec());
             };
             let label = wave_plugin_windows::Label { title: title.to_owned(), subtitle: subtitle.to_owned(), tag };
-            let service = windows.get_or_insert_with(wave_plugin_windows::Service::new);
-            match open_editor(handle, service, &label) {
+            let w = service(windows, shm_p).clone();
+            if embed_xid != 0 {
+                w.set_embed_parent(embed_xid as isize);
+            }
+            match open_editor(handle, &w, &label) {
                 Ok(()) => (0, vec![]),
                 Err(e) => (1, e.into_bytes()),
             }
@@ -424,6 +497,43 @@ fn run_ctrl(handle: &HostedHandle, op: u8, mut r: Read<'_>, windows: &mut Option
         ctrl_op::SET_EDITOR_PINNED => {
             let pinned = r.u8().unwrap_or(0) != 0;
             set_editor_pinned(handle, pinned);
+            (0, vec![])
+        }
+        ctrl_op::SET_STRIP => {
+            let Some(tag) = r.u64() else { return (1, b"short message".to_vec()) };
+            let Some(strip) = read_strip(&mut r) else { return (1, b"bad strip".to_vec()) };
+            match service(windows, shm_p).set_strip(tag, strip) {
+                Ok(()) => (0, vec![]),
+                Err(e) => (1, e.to_string().into_bytes()),
+            }
+        }
+        ctrl_op::WINDOW_RECT => {
+            let Some(tag) = r.u64() else { return (1, b"short message".to_vec()) };
+            match windows.as_ref().and_then(|w| w.window_rect(tag)) {
+                Some((x, y, w, h)) => {
+                    let mut v = Vec::with_capacity(16);
+                    for n in [x, y, w, h] {
+                        put_u32(&mut v, n as u32);
+                    }
+                    (0, v)
+                }
+                None => (1, b"no such window".to_vec()),
+            }
+        }
+        ctrl_op::SET_VISIBLE => {
+            let (Some(tag), Some(visible), Some(x), Some(y)) = (r.u64(), r.u8(), r.i32(), r.i32()) else {
+                return (1, b"short message".to_vec());
+            };
+            let at = if x == i32::MIN && y == i32::MIN { None } else { Some((x, y)) };
+            match windows.as_ref().map(|w| w.set_visible(tag, visible != 0, at)) {
+                Some(Ok(open)) => (0, one(open)),
+                Some(Err(e)) => (1, e.to_string().into_bytes()),
+                None => (0, one(false)),
+            }
+        }
+        ctrl_op::SET_KEYS_TO_PLUGIN => {
+            let (Some(tag), Some(on)) = (r.u64(), r.u8()) else { return (1, b"short message".to_vec()) };
+            wave_plugin_windows::set_keys_to_plugin(tag, on != 0);
             (0, vec![])
         }
         ctrl_op::LATENCY => (0, latency(handle).to_le_bytes().to_vec()),

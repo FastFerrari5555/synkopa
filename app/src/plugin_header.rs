@@ -184,15 +184,17 @@ mod tests {
             "knobs": [
                 { "ctl": "pan", "label": "PAN", "pos": 0.25, "zero": 0.5, "text": "50L" },
                 { "ctl": "vol", "label": "VOL", "pos": 7.0, "text": "+5.6 dB" },
-                { "ctl": "pitch", "label": "PITCH", "pos": 0.5, "text": "0" }
+                { "ctl": "pitch", "label": "PITCH", "pos": 0.6, "zero": 0.5, "text": "+2" },
+                { "ctl": "detune", "label": "DET", "pos": 0.5, "text": "0" }
             ],
             "insert": { "label": "M" }
         }))
         .unwrap();
         let s = dto.into_strip();
         assert_eq!(s.led, Some(true));
-        assert_eq!(s.knobs.len(), 2, "an unknown knob is left out");
+        assert_eq!(s.knobs.len(), 3, "an unknown knob is left out");
         assert_eq!((s.knobs[0].ctl, s.knobs[0].pos, s.knobs[0].zero), (Ctl::Pan, 0.25, 0.5));
+        assert_eq!(s.knobs[2].ctl, Ctl::Pitch);
         assert_eq!((s.knobs[1].pos, s.knobs[1].zero), (1.0, 0.0), "clamped, the arc from the left by default");
         assert_eq!(s.insert, Some(InsertView { label: "M".into(), auto: false }));
         // an effect: its mix knob alone

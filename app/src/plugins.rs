@@ -633,6 +633,15 @@ impl Plugins {
         self.handles.lock().get(&fx).cloned().ok_or_else(|| format!("{fx} is not a loaded plugin effect or instrument"))
     }
 
+    /// The remote handle when `fx` is an isolated plugin (`None` otherwise) —
+    /// the header commands route to its worker's window service then.
+    pub fn remote_handle(&self, fx: Id) -> Option<wave_plugin_iso::RemoteHandle> {
+        match self.handle(fx).ok()? {
+            Handle::Remote(r) => Some(r),
+            _ => None,
+        }
+    }
+
     pub fn params(&self, fx: Id) -> Result<Vec<ParamInfo>, String> {
         Ok(self.handle(fx)?.params())
     }
@@ -710,11 +719,21 @@ impl Plugins {
             }
         }
         // A remote plugin's editor is a floating window its worker process owns:
-        // the app's own window service and main-thread hop do not apply.
+        // the app's own window service and main-thread hop do not apply. Its
+        // header's events come back as `WindowEvent`s — re-emit them as the same
+        // `plugin-*` events the app's window service raises, so the UI drives
+        // remote and in-process editors identically.
         if let Handle::Remote(r) = &h {
+            r.set_event_handler(remote_window_handler(app));
+            // the main window's XID embeds the editor inside the app (X11; 0 floats)
+            let xid = app.get_webview_window("main").and_then(|w| crate::plugin_loop::owner_xid(&w)).unwrap_or(0);
             return if open {
-                r.open_editor(&label.title, &label.subtitle, label.tag)?;
+                r.open_editor(&label.title, &label.subtitle, label.tag, xid)?;
                 let _ = r.set_editor_pinned(pinned);
+                let _ = r.set_keys_to_plugin(label.tag, keys_to_plugin);
+                if xid != 0 {
+                    centre_window(app, |tag| r.window_rect(tag).ok().flatten(), |tag, at| r.set_visible(tag, true, at).ok(), label.tag);
+                }
                 Ok(())
             } else {
                 r.close_editor()
@@ -756,11 +775,66 @@ impl Plugins {
                     Handle::Lv2(h) => h.set_editor_pinned(pinned),
                     Handle::Remote(_) => {}
                 }
+                // an embedded window comes up centred on the app's
+                if w.embed_parent() != 0 {
+                    centre_window(&a, |tag| w.window_rect(tag), |tag, at| w.set_visible(tag, true, at).ok(), fx);
+                }
             }
             let _ = tx.send(r);
         })
         .map_err(|e| e.to_string())?;
         rx.recv().map_err(|e| e.to_string())?
+    }
+}
+
+/// Put the plugin window tagged `tag` in the middle of the main window (`rect`,
+/// `show` are the service's or the remote handle's — same semantics either way).
+fn centre_window(
+    app: &tauri::AppHandle,
+    rect: impl Fn(u64) -> Option<(i32, i32, i32, i32)>,
+    show: impl Fn(u64, Option<(i32, i32)>) -> Option<bool>,
+    tag: u64,
+) {
+    let Some(m) = crate::plugin_header::MainArea::of(app) else { return };
+    let Some((_, _, w, h)) = rect(tag) else { return };
+    let at = (m.x + ((m.w * m.scale - f64::from(w)) / 2.0) as i32, m.y + ((m.h * m.scale - f64::from(h)) / 2.0) as i32);
+    let _ = show(tag, Some(at));
+}
+
+/// A remote plugin window's header events → the same `plugin-*` emits the app's
+/// window service produces for in-process editors (app/src/lib.rs). Runs on the
+/// iso supervisor thread — only emits, the UI does the work.
+fn remote_window_handler(app: &tauri::AppHandle) -> impl Fn(&wave_plugin_iso::WindowEvent) + Send + Sync + 'static {
+    use tauri::Emitter;
+    let app = app.clone();
+    move |ev| match ev {
+        wave_plugin_iso::WindowEvent::Settings(id) => {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.set_focus();
+            }
+            let _ = app.emit("plugin-settings", serde_json::json!({ "id": id }));
+        }
+        wave_plugin_iso::WindowEvent::Pin(id, pinned) => {
+            let _ = app.emit("plugin-pin", serde_json::json!({ "id": id, "pinned": pinned }));
+        }
+        wave_plugin_iso::WindowEvent::KeysToPlugin(id, on) => {
+            let _ = app.emit("plugin-keys", serde_json::json!({ "id": id, "toPlugin": on }));
+        }
+        wave_plugin_iso::WindowEvent::Key { tag, code, key, down, shift, ctrl, alt } => {
+            let _ = app.emit(
+                "plugin-key",
+                serde_json::json!({ "id": tag, "code": code, "key": key, "down": down, "shift": shift, "ctrl": ctrl, "alt": alt }),
+            );
+        }
+        wave_plugin_iso::WindowEvent::Chan(id, e, rect) => {
+            if matches!(e, wave_plugin_windows::ChanEvent::InsertMenu { .. }) {
+                // the list opens in the main window: bring it up under the plugin window
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.set_focus();
+                }
+            }
+            let _ = app.emit("plugin-chan", crate::plugin_header::chan_payload(*id, e, crate::plugin_header::MainArea::of(&app), *rect));
+        }
     }
 }
 

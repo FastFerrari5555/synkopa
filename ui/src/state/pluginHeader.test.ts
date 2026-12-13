@@ -176,9 +176,10 @@ describe('the strip in a plugin window\'s header (FL wrapper)', () => {
     await vi.waitFor(() => expect(mock.editorHeader(c.id)).toBeTruthy());
     const h = mock.editorHeader(c.id)!;
     expect(h.led).toBe(true);
-    expect(h.knobs.map(k => [k.ctl, k.label])).toEqual([['pan', 'PAN'], ['vol', 'VOL']]);
+    expect(h.knobs.map(k => [k.ctl, k.label])).toEqual([['pan', 'PAN'], ['vol', 'VOL'], ['pitch', 'Transpose']]);
     expect(h.knobs[0]).toMatchObject({ pos: 0.5, zero: 0.5, text: 'C' });
     expect(h.knobs[1]).toMatchObject({ zero: 0, text: '0.0 dB' });
+    expect(h.knobs[2]).toMatchObject({ pos: 0.5, zero: 0.5, text: '0' });
     expect(h.insert?.label).toBe(c.insert == null ? '—' : String(store.S.project.inserts.findIndex(m => m.id === c.insert)));
     // an edit elsewhere (the rack, undo, automation) shows in the header
     await edit.commit([pattern.chanOp(chan(c.id), { pan: -1, insert: null })], 'test');

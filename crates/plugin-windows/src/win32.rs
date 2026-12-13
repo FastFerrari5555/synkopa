@@ -175,6 +175,8 @@ pub(crate) fn create_window(
     events: Sender<WindowEvent>,
     ticks: Arc<AtomicU64>,
     owner: isize,
+    // embedding into the app's window is X11-only for now
+    _embed_parent: isize,
 ) -> Result<isize, WindowError> {
     ensure_class()?;
     install_key_hook();

@@ -908,11 +908,16 @@ pub const RATE_BEATS: [f64; 8] = [16.0, 8.0, 4.0, 2.0, 1.0, 0.5, 0.25, 0.125];
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChanFunc {
-    /// The keys it plays (inclusive): notes outside are silent.
+    /// The keys it plays (inclusive): notes outside are silent. The range
+    /// filters the note as played or written; `transpose` shifts it after.
     #[serde(rename = "keyLo")]
     pub key_lo: u8,
     #[serde(rename = "keyHi")]
     pub key_hi: u8,
+    /// Every note shifts this many semitones before it sounds (−48..=48, the
+    /// plugin window header's pitch knob and FL's channel-settings root note).
+    /// Range-checked before the shift, so an out-of-range note stays silent.
+    pub transpose: i8,
     /// One note at a time: a new note stops the sounding one; with `glide` ms > 0 (built-in
     /// instruments) it glides from the previous note's pitch instead (portamento).
     pub mono: bool,
@@ -925,7 +930,7 @@ pub struct ChanFunc {
 
 impl Default for ChanFunc {
     fn default() -> Self {
-        Self { key_lo: 0, key_hi: 127, mono: false, glide: 0.0, arp: Arp::default(), echo: Echo::default(), swing: 0.0 }
+        Self { key_lo: 0, key_hi: 127, transpose: 0, mono: false, glide: 0.0, arp: Arp::default(), echo: Echo::default(), swing: 0.0 }
     }
 }
 
@@ -936,6 +941,9 @@ impl ChanFunc {
         let within = |v: f32, (lo, hi): (f32, f32)| v.is_finite() && (lo..=hi).contains(&v);
         if self.key_lo > self.key_hi || self.key_hi > 127 {
             return Err("channel key range: low key 0..127, at most the high key".into());
+        }
+        if !(-48..=48).contains(&self.transpose) {
+            return Err("channel transpose: -48..=48 semitones".into());
         }
         if !within(self.glide, Self::GLIDE_MS) || !within(self.swing, (0.0, 1.0)) {
             return Err("channel glide is 0..2000 ms and swing 0..1".into());

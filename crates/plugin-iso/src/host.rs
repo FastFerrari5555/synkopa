@@ -195,6 +195,9 @@ pub(crate) struct RemoteShared {
     /// The last `spawn_link` error (set on every failed attempt, cleared by a
     /// landing worker) — the diagnosis view's evidence.
     last_error: Mutex<String>,
+    /// The worker's plugin-window events (`event_ring`), drained by the
+    /// supervisor and handed here — the app's `plugin-*` emitters.
+    event_handler: Mutex<Option<EventHandler>>,
     next_req: AtomicU64,
 }
 
@@ -438,8 +441,9 @@ fn supervise(weak: Weak<RemoteShared>) {
                 Some(l) => l.is_dead() || exited,
             };
         if !dead {
-            // healthy: checkpoint the state every so often for the respawn
             if let Some(link) = &link {
+                drain_events(link, &shared);
+                // checkpoint the state every so often for the respawn
                 if Instant::now() >= checkpoint_at
                     && shared.request(link, ctrl_op::GET_STATE, &[]).map(|b| *shared.last_state.lock() = b).is_ok()
                 {
@@ -523,6 +527,84 @@ fn supervise(weak: Weak<RemoteShared>) {
             log::warn!("plugin-iso: {}'s worker is up", shared.spec.name);
         }
         (last_hb, moved_at) = (0, Instant::now());
+    }
+}
+
+/// The app drains plugin window events through a handler of this shape.
+type EventHandler = Arc<dyn Fn(&WindowEvent) + Send + Sync>;
+
+/// A plugin-window event carried from the worker (`event_ring`): what the
+/// header's gear, pin, keyboard button and strip reported, and the keys the
+/// window took for the app. The app re-emits them as the `plugin-*` events the
+/// in-process window service raises, so remote and local editors look alike.
+#[derive(Debug, Clone)]
+/// One event a plugin window raised in the worker.
+pub enum WindowEvent {
+    /// The gear was clicked: open Synkopa's settings for this plugin.
+    Settings(u64),
+    /// The pin toggled: `bool` = now pinned on top.
+    Pin(u64, bool),
+    /// The keyboard button toggled: `bool` = every key to the plugin.
+    KeysToPlugin(u64, bool),
+    /// A key the window took for the app (`KeyboardEvent` `code` / `key`).
+    Key { tag: u64, code: String, key: String, down: bool, shift: bool, ctrl: bool, alt: bool },
+    /// A strip gesture, plus the window's screen rect (device pixels) when
+    /// it happened (`None` while the window is closed).
+    Chan(u64, wave_plugin_windows::ChanEvent, Option<(i32, i32, i32, i32)>),
+}
+
+/// One `event_ring` message → a `WindowEvent` (`None` on a layout this host
+/// does not know — a newer worker).
+fn decode_event(m: &[u8]) -> Option<WindowEvent> {
+    let (&op, rest) = m.split_first()?;
+    let mut r = Read::new(rest);
+    match op {
+        event_op::SETTINGS => Some(WindowEvent::Settings(r.u64()?)),
+        event_op::PIN => Some(WindowEvent::Pin(r.u64()?, r.u8()? != 0)),
+        event_op::KEYS_TO_PLUGIN => Some(WindowEvent::KeysToPlugin(r.u64()?, r.u8()? != 0)),
+        event_op::KEY => {
+            let (tag, code, key, down, shift, ctrl, alt) = (r.u64()?, r.str()?, r.str()?, r.u8()?, r.u8()?, r.u8()?, r.u8()?);
+            Some(WindowEvent::Key {
+                tag,
+                code: code.into(),
+                key: key.into(),
+                down: down != 0,
+                shift: shift != 0,
+                ctrl: ctrl != 0,
+                alt: alt != 0,
+            })
+        }
+        event_op::CHAN => {
+            let tag = r.u64()?;
+            let mut rect = [0; 4];
+            for v in &mut rect {
+                *v = r.i32()?;
+            }
+            let e = read_chan(&mut r)?;
+            let rect = (rect[0] != i32::MIN).then_some((rect[0], rect[1], rect[2], rect[3]));
+            Some(WindowEvent::Chan(tag, e, rect))
+        }
+        _ => None,
+    }
+}
+
+/// The worker's pending window events → the installed handler (the app emits
+/// them). Runs on the supervisor thread — the handler must only hand them on.
+fn drain_events(link: &Arc<LinkInner>, shared: &RemoteShared) {
+    let mut buf = Vec::new();
+    loop {
+        let ev = {
+            let shm = link.shm_mut();
+            if !shm.event_ring.read_msg(&mut buf) {
+                return;
+            }
+            decode_event(&buf)
+        };
+        if let Some(ev) = ev {
+            if let Some(handler) = shared.event_handler.lock().clone() {
+                handler(&ev);
+            }
+        }
     }
 }
 
@@ -832,11 +914,13 @@ impl RemoteHandle {
     pub fn is_editor_open(&self) -> Result<bool, String> {
         self.bool_op(ctrl_op::IS_EDITOR_OPEN)
     }
-    /// The editor opens in the worker process as its own floating window.
-    pub fn open_editor(&self, title: &str, subtitle: &str, tag: u64) -> Result<(), String> {
+    /// The editor opens in the worker process — as its own floating window, or
+    /// embedded into the app's when `embed_xid` is its XID (X11; 0 = floating).
+    pub fn open_editor(&self, title: &str, subtitle: &str, tag: u64, embed_xid: u64) -> Result<(), String> {
         let link = self.shared.live_link().ok_or_else(|| self.gone())?;
-        let mut p = Vec::with_capacity(64);
+        let mut p = Vec::with_capacity(72);
         put_u64(&mut p, tag);
+        put_u64(&mut p, embed_xid);
         put_str(&mut p, title);
         put_str(&mut p, subtitle);
         self.shared.request(&link, ctrl_op::OPEN_EDITOR, &p).map(|_| ())
@@ -848,6 +932,59 @@ impl RemoteHandle {
     pub fn set_editor_pinned(&self, pinned: bool) -> Result<(), String> {
         let link = self.shared.live_link().ok_or_else(|| self.gone())?;
         self.shared.request(&link, ctrl_op::SET_EDITOR_PINNED, &[pinned as u8]).map(|_| ())
+    }
+    /// The strip the plugin window's header shows (`None` clears it) — the same
+    /// `Service::set_strip` the app pushes for in-process editors.
+    pub fn set_strip(&self, tag: u64, strip: Option<&wave_plugin_windows::Strip>) -> Result<(), String> {
+        let link = self.shared.live_link().ok_or_else(|| self.gone())?;
+        let mut p = Vec::with_capacity(64);
+        put_u64(&mut p, tag);
+        match strip {
+            Some(s) => put_strip(&mut p, s),
+            None => p.push(0),
+        }
+        self.shared.request(&link, ctrl_op::SET_STRIP, &p).map(|_| ())
+    }
+    /// The window tagged `tag` on screen (`x, y, w, h`, device pixels);
+    /// `Ok(None)` when it is closed — the app converts it to its coordinates.
+    pub fn window_rect(&self, tag: u64) -> Result<Option<(i32, i32, i32, i32)>, String> {
+        let link = self.shared.live_link().ok_or_else(|| self.gone())?;
+        let mut p = Vec::with_capacity(8);
+        put_u64(&mut p, tag);
+        match self.shared.request(&link, ctrl_op::WINDOW_RECT, &p) {
+            Ok(b) => {
+                let mut r = Read::new(&b);
+                let (x, y, w, h) = (r.i32().unwrap_or(0), r.i32().unwrap_or(0), r.i32().unwrap_or(0), r.i32().unwrap_or(0));
+                Ok(Some((x, y, w, h)))
+            }
+            // "no such window" is the closed answer, not a failure
+            Err(_) => Ok(None),
+        }
+    }
+    /// Hide (`false`) or show (`true`) the window tagged `tag`, moved to `at`
+    /// first (screen device pixels); answers whether it is open.
+    pub fn set_visible(&self, tag: u64, visible: bool, at: Option<(i32, i32)>) -> Result<bool, String> {
+        let link = self.shared.live_link().ok_or_else(|| self.gone())?;
+        let (x, y) = at.unwrap_or((i32::MIN, i32::MIN));
+        let mut p = Vec::with_capacity(17);
+        put_u64(&mut p, tag);
+        p.push(visible as u8);
+        put_u32(&mut p, x as u32);
+        put_u32(&mut p, y as u32);
+        Ok(self.shared.request(&link, ctrl_op::SET_VISIBLE, &p)?.first().copied().unwrap_or(0) != 0)
+    }
+    /// The header's keyboard button state for the window tagged `tag`.
+    pub fn set_keys_to_plugin(&self, tag: u64, on: bool) -> Result<(), String> {
+        let link = self.shared.live_link().ok_or_else(|| self.gone())?;
+        let mut p = Vec::with_capacity(9);
+        put_u64(&mut p, tag);
+        p.push(on as u8);
+        self.shared.request(&link, ctrl_op::SET_KEYS_TO_PLUGIN, &p).map(|_| ())
+    }
+    /// Where the worker's plugin-window events go (`WindowEvent`) — the app
+    /// installs an emitter; called on the supervisor thread, keep it a handoff.
+    pub fn set_event_handler(&self, f: impl Fn(&WindowEvent) + Send + Sync + 'static) {
+        *self.shared.event_handler.lock() = Some(Arc::new(f));
     }
     /// `latency()` — the plugin's own figure, through the worker.
     pub fn latency(&self) -> Result<usize, String> {
@@ -893,6 +1030,7 @@ fn spawn_shared(id: u64, spec: Spec, state: Option<&[u8]>) -> Result<Arc<RemoteS
         shutdown: AtomicBool::new(false),
         restart_gen: AtomicU64::new(0),
         last_error: Mutex::new(String::new()),
+        event_handler: Mutex::new(None),
         next_req: AtomicU64::new(1),
     });
     let weak = Arc::downgrade(&shared);
@@ -1015,4 +1153,60 @@ pub fn total_stats(list: &[Arc<IsoCounters>]) -> IsoStats {
         }
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wave_plugin_windows::{ChanEvent, Ctl, KeyEvent, Mods, Phase};
+
+    #[test]
+    fn window_events_round_trip_the_wire() {
+        let mut m = Vec::new();
+        put_event(&mut m, &EventOut::Settings(42));
+        assert!(matches!(decode_event(&m), Some(WindowEvent::Settings(42))));
+
+        m.clear();
+        put_event(&mut m, &EventOut::Pin(7, true));
+        assert!(matches!(decode_event(&m), Some(WindowEvent::Pin(7, true))));
+
+        m.clear();
+        put_event(&mut m, &EventOut::KeysToPlugin(9, false));
+        assert!(matches!(decode_event(&m), Some(WindowEvent::KeysToPlugin(9, false))));
+
+        m.clear();
+        let k = KeyEvent {
+            tag: 3,
+            code: "KeyZ".into(),
+            key: "z".into(),
+            down: true,
+            mods: Mods { shift: true, ctrl: false, alt: false, meta: false },
+        };
+        put_event(&mut m, &EventOut::Key(&k));
+        match decode_event(&m) {
+            Some(WindowEvent::Key { tag, code, key, down, shift, ctrl, alt }) => {
+                assert_eq!((tag, code.as_str(), key.as_str(), down, shift, ctrl, alt), (3, "KeyZ", "z", true, true, false, false));
+            }
+            e => panic!("{e:?}"),
+        }
+
+        m.clear();
+        let e = ChanEvent::Knob { ctl: Ctl::Pitch, phase: Phase::Move, value: 0.75 };
+        put_event(&mut m, &EventOut::Chan(11, [10, 20, 640, 480], &e));
+        match decode_event(&m) {
+            Some(WindowEvent::Chan(11, ChanEvent::Knob { ctl: Ctl::Pitch, phase: Phase::Move, value }, Some((10, 20, 640, 480)))) => {
+                assert_eq!(value, 0.75);
+            }
+            e => panic!("{e:?}"),
+        }
+
+        m.clear();
+        put_event(&mut m, &EventOut::Chan(11, [i32::MIN; 4], &ChanEvent::Mute));
+        assert!(matches!(decode_event(&m), Some(WindowEvent::Chan(11, ChanEvent::Mute, None))));
+
+        // a message this host does not know decodes to None, not a panic
+        assert!(decode_event(&[0xff, 1, 2, 3]).is_none());
+        assert!(decode_event(&[]).is_none());
+        assert!(decode_event(&[event_op::SETTINGS, 1]).is_none());
+    }
 }

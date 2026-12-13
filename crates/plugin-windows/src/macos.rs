@@ -296,6 +296,8 @@ pub(crate) fn create_window(
     events: Sender<WindowEvent>,
     ticks: Arc<AtomicU64>,
     _owner: isize,
+    // embedding into the app's window is X11-only for now
+    _embed_parent: isize,
 ) -> Result<isize, WindowError> {
     let mtm = MainThreadMarker::new().ok_or(WindowError::NotMainThread)?;
     let state = Rc::new(WindowState::new(options, events, ticks));

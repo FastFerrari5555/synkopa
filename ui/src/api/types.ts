@@ -298,6 +298,8 @@ export const RATES: readonly { beats: number; label: string }[] = [
 /** What a channel does to its notes (engine `model::ChanFunc`, FL's Miscellaneous settings): every kind of channel. */
 export interface ChanFunc {
   keyLo: number; keyHi: number;
+  /** Every note shifted this many semitones (-48..48) after the key range filters. */
+  transpose: number;
   /** One note at a time; `glide` ms of portamento (built-in instruments). */
   mono: boolean; glide: number;
   /** mode 0 off, 1 up, 2 down, 3 up-down, 4 random; rate an index of `RATES`; range 1..4 octaves; gate 0.05..1. */
@@ -308,7 +310,7 @@ export interface ChanFunc {
   swing: number;
 }
 export const chanFuncDefault = (): ChanFunc => ({
-  keyLo: 0, keyHi: 127, mono: false, glide: 0, arp: { mode: 0, rate: 6, range: 1, gate: 0.5 }, echo: { on: false, times: 3, rate: 5, fade: 0.5 }, swing: 0,
+  keyLo: 0, keyHi: 127, transpose: 0, mono: false, glide: 0, arp: { mode: 0, rate: 6, range: 1, gate: 0.5 }, echo: { on: false, times: 3, rate: 5, fade: 0.5 }, swing: 0,
 });
 export const SAMPLER = {
   semi: { min: -24, max: 24 }, fine: { min: -100, max: 100 },

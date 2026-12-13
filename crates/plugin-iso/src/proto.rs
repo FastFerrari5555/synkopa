@@ -265,6 +265,10 @@ pub struct Ring<const N: usize> {
     pub data: [u8; N],
 }
 
+/// Worker → host window events (the plugin window header's gear, pin, keys,
+/// channel strip and key presses), drained by the supervisor.
+pub const EVENT_RING_BYTES: usize = 64 * 1024;
+
 /// The whole shared region — `size_of::<IsoShm>()` is the mapping length.
 #[repr(C)]
 pub struct IsoShm {
@@ -274,6 +278,7 @@ pub struct IsoShm {
     pub rt_ring: Ring<RT_RING_BYTES>,
     pub main_ring: Ring<MAIN_RING_BYTES>,
     pub resp_ring: Ring<RESP_RING_BYTES>,
+    pub event_ring: Ring<EVENT_RING_BYTES>,
     pub state: [u8; STATE_BYTES],
 }
 
@@ -298,18 +303,253 @@ pub mod ctrl_op {
     pub const SET_PARAM: u8 = 35; // {id u32, value f64} → status
     pub const HAS_EDITOR: u8 = 36; // → u8
     pub const IS_EDITOR_OPEN: u8 = 37; // → u8
-    pub const OPEN_EDITOR: u8 = 38; // {tag u64, title str, subtitle str}
+    /// `embed_xid` 0: a floating window; else the app's XID the window embeds into.
+    pub const OPEN_EDITOR: u8 = 38; // {tag u64, embed_xid u64, title str, subtitle str}
     pub const CLOSE_EDITOR: u8 = 39;
     pub const SET_EDITOR_PINNED: u8 = 40; // {u8}
     pub const LATENCY: u8 = 41; // → u64
+    /// The header's strip contents: {tag u64, strip bytes} — `wincoder`'s format.
+    pub const SET_STRIP: u8 = 42;
+    /// → {x i32, y i32, w i32, h i32}: the window on the screen.
+    pub const WINDOW_RECT: u8 = 43;
+    /// {tag u64, visible u8, x i32, y i32}: map/unmap, moved to (x,y) first
+    /// unless both are `i32::MIN`.
+    pub const SET_VISIBLE: u8 = 44;
+    /// {tag u64, on u8}: the header's keyboard button (every key to the plugin).
+    pub const SET_KEYS_TO_PLUGIN: u8 = 45;
     /// No response; the worker exits after writing `FLAG_SHUT_DOWN`.
     pub const SHUTDOWN: u8 = 63;
+}
+
+/// Ops on `event_ring` — worker → host, no response: the plugin window's header
+/// buttons and strip gestures, and keys taken from the plugin.
+pub mod event_op {
+    pub const SETTINGS: u8 = 1; // {tag u64}
+    pub const PIN: u8 = 2; // {tag u64, pinned u8}
+    pub const KEYS_TO_PLUGIN: u8 = 3; // {tag u64, on u8}
+    pub const KEY: u8 = 4; // {tag u64, code u16, down u8, shift u8, ctrl u8, alt u8, chars str}
+    /// A `ChanEvent` — `chan_op` below.
+    pub const CHAN: u8 = 5; // {tag u64, chan bytes}
+}
+
+/// The `CHAN` event's `what` — the app's `plugin-chan` names, serialized
+/// worker-side without serde.
+pub mod chan_op {
+    pub const KNOB: u8 = 1; // {ctl u8 (1 pan, 2 vol, 3 mix, 4 pitch), phase u8 (0 start,1 move,2 end,3 reset,4 wheel), value f32}
+    pub const MUTE: u8 = 2; // {}
+    pub const SOLO: u8 = 3; // {}
+    pub const INSERT_STEP: u8 = 4; // {phase u8, steps i32}
+    pub const INSERT_SHOW: u8 = 5; // {}
+    pub const INSERT_MENU: u8 = 6; // {at [i32;4] (the box's screen rect)}
 }
 
 /// The one `resp_ring` op: `{req_id u32, status i32, total_len u32, inline[..]}`.
 /// `total_len` ≤ `INLINE_RESP`: the data follows inline; larger payloads are the
 /// first `total_len` bytes of `state` (reads are serialized, so it cannot race).
 pub const RESP_OP: u8 = 0xFF;
+
+// ------------------------------------------------- window strips and events
+
+/// `SET_STRIP`'s payload after the tag: `u8` 0 = clear, 1 = a `Strip`.
+pub fn put_strip(b: &mut Vec<u8>, strip: &wave_plugin_windows::Strip) {
+    use wave_plugin_windows::Ctl;
+    b.push(1);
+    b.push(match strip.led {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    });
+    b.push(strip.knobs.len().min(16) as u8);
+    for k in strip.knobs.iter().take(16) {
+        b.push(match k.ctl {
+            Ctl::Pan => 1,
+            Ctl::Vol => 2,
+            Ctl::Mix => 3,
+            Ctl::Pitch => 4,
+        });
+        put_str(b, &k.label);
+        put_f32(b, k.pos);
+        put_f32(b, k.zero);
+        put_str(b, &k.text);
+    }
+    match &strip.insert {
+        None => b.push(0),
+        Some(i) => {
+            b.push(1);
+            put_str(b, &i.label);
+            b.push(i.auto as u8);
+        }
+    }
+}
+
+/// The `Strip` `put_strip` wrote (`None` on truncation — never malformed).
+pub fn read_strip(r: &mut Read<'_>) -> Option<Option<wave_plugin_windows::Strip>> {
+    use wave_plugin_windows::{Ctl, InsertView, KnobView, Strip};
+    let has = r.u8()?;
+    if has == 0 {
+        return Some(None);
+    }
+    let led = match r.u8()? {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    };
+    let n = r.u8()? as usize;
+    let mut knobs = Vec::with_capacity(n);
+    for _ in 0..n {
+        let ctl = match r.u8()? {
+            1 => Ctl::Pan,
+            2 => Ctl::Vol,
+            3 => Ctl::Mix,
+            4 => Ctl::Pitch,
+            other => {
+                // A knob a newer app added: skip it, keep the rest.
+                let (Some(_l), Some(_p), Some(_z), Some(_t)) = (r.str(), r.f32(), r.f32(), r.str()) else {
+                    return None;
+                };
+                let _ = other;
+                continue;
+            }
+        };
+        let (Some(label), Some(pos), Some(zero), Some(text)) = (r.str(), r.f32(), r.f32(), r.str()) else {
+            return None;
+        };
+        knobs.push(KnobView { ctl, label: label.to_owned(), pos, zero, text: text.to_owned() });
+    }
+    let insert = match r.u8()? {
+        1 => {
+            let (Some(label), Some(auto)) = (r.str(), r.u8()) else { return None };
+            Some(InsertView { label: label.to_owned(), auto: auto != 0 })
+        }
+        _ => None,
+    };
+    Some(Some(Strip { led, knobs, insert }))
+}
+
+/// A `ChanEvent` on the wire (the `CHAN` event's `chan` bytes).
+pub fn put_chan(b: &mut Vec<u8>, e: &wave_plugin_windows::ChanEvent) {
+    use wave_plugin_windows::{ChanEvent, Ctl, Phase};
+    let phase = |p: Phase| match p {
+        Phase::Start => 0,
+        Phase::Move => 1,
+        Phase::End => 2,
+        Phase::Wheel => 3,
+        Phase::Reset => 4,
+    };
+    match *e {
+        ChanEvent::Knob { ctl, phase: p, value } => {
+            b.push(chan_op::KNOB);
+            b.push(match ctl {
+                Ctl::Pan => 1,
+                Ctl::Vol => 2,
+                Ctl::Mix => 3,
+                Ctl::Pitch => 4,
+            });
+            b.push(phase(p));
+            put_f64(b, value);
+        }
+        ChanEvent::Mute => b.push(chan_op::MUTE),
+        ChanEvent::Solo => b.push(chan_op::SOLO),
+        ChanEvent::InsertStep { phase: p, steps } => {
+            b.push(chan_op::INSERT_STEP);
+            b.push(phase(p));
+            b.extend_from_slice(&steps.to_le_bytes());
+        }
+        ChanEvent::InsertMenu { at } => {
+            b.push(chan_op::INSERT_MENU);
+            for v in at {
+                b.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        ChanEvent::InsertShow => b.push(chan_op::INSERT_SHOW),
+    }
+}
+
+/// What `put_chan` wrote (`None` on a byte layout this host does not know).
+pub fn read_chan(r: &mut Read<'_>) -> Option<wave_plugin_windows::ChanEvent> {
+    use wave_plugin_windows::{ChanEvent, Ctl, Phase};
+    let phase = |r: &mut Read<'_>| match r.u8()? {
+        0 => Some(Phase::Start),
+        1 => Some(Phase::Move),
+        2 => Some(Phase::End),
+        3 => Some(Phase::Wheel),
+        4 => Some(Phase::Reset),
+        _ => None,
+    };
+    Some(match r.u8()? {
+        chan_op::KNOB => {
+            let ctl = match r.u8()? {
+                1 => Ctl::Pan,
+                2 => Ctl::Vol,
+                3 => Ctl::Mix,
+                4 => Ctl::Pitch,
+                _ => return None,
+            };
+            ChanEvent::Knob { ctl, phase: phase(r)?, value: r.f64()? }
+        }
+        chan_op::MUTE => ChanEvent::Mute,
+        chan_op::SOLO => ChanEvent::Solo,
+        chan_op::INSERT_STEP => ChanEvent::InsertStep { phase: phase(r)?, steps: r.i32()? },
+        chan_op::INSERT_MENU => {
+            let mut at = [0; 4];
+            for v in &mut at {
+                *v = r.i32()?;
+            }
+            ChanEvent::InsertMenu { at }
+        }
+        chan_op::INSERT_SHOW => ChanEvent::InsertShow,
+        _ => return None,
+    })
+}
+
+/// One worker→host window event, as the host's `decode_event` reads them.
+pub enum EventOut<'a> {
+    Settings(u64),
+    Pin(u64, bool),
+    KeysToPlugin(u64, bool),
+    Key(&'a wave_plugin_windows::KeyEvent),
+    /// The strip event plus the window's screen rect when it happened
+    /// (`[i32::MIN; 4]` while the window is closed).
+    Chan(u64, [i32; 4], &'a wave_plugin_windows::ChanEvent),
+}
+
+/// The `event_ring` message for `e` (the mirror of the host's `decode_event`).
+pub fn put_event(m: &mut Vec<u8>, e: &EventOut<'_>) {
+    match e {
+        EventOut::Settings(tag) => {
+            m.push(event_op::SETTINGS);
+            put_u64(m, *tag);
+        }
+        EventOut::Pin(tag, on) => {
+            m.push(event_op::PIN);
+            put_u64(m, *tag);
+            m.push(*on as u8);
+        }
+        EventOut::KeysToPlugin(tag, on) => {
+            m.push(event_op::KEYS_TO_PLUGIN);
+            put_u64(m, *tag);
+            m.push(*on as u8);
+        }
+        EventOut::Key(k) => {
+            m.push(event_op::KEY);
+            put_u64(m, k.tag);
+            put_str(m, k.code);
+            put_str(m, k.key);
+            m.push(k.down as u8);
+            m.push(k.mods.shift as u8);
+            m.push(k.mods.ctrl as u8);
+            m.push(k.mods.alt as u8);
+        }
+        EventOut::Chan(tag, rect, e) => {
+            m.push(event_op::CHAN);
+            put_u64(m, *tag);
+            for v in rect {
+                put_u32(m, *v as u32);
+            }
+            put_chan(m, e);
+        }
+    }
+}
 
 pub fn put_u32(b: &mut Vec<u8>, v: u32) {
     b.extend_from_slice(&v.to_le_bytes());
