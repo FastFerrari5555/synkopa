@@ -3643,6 +3643,7 @@ impl Rt {
             &self.timeline.chans,
             &mut self.graph.track_dirty,
             ctx_bpm,
+            self.hog_watch,
         );
         self.synths.render(
             n,
@@ -3666,6 +3667,7 @@ impl Rt {
                 &self.timeline.chans,
                 &ctx,
                 &mut self.graph.track_dirty,
+                self.hog_watch,
             );
         }
         // what this block played is where the next one glides from
@@ -4661,8 +4663,10 @@ fn run_chain(
         // fade has reached 0 costs nothing again
         let fading = (!bypassed && slot.mix > 0.0005) || (bypassed && slot.fade > 0.0);
         // the wet is gone, but the dry path still sits on the old latency: hand it back in a
-        // second declick (dropping the delay in one step would click with a phase jump)
-        let releasing = bypassed && slot.fade <= 0.0 && slot.dly_fade > 0.0 && delayed;
+        // second declick (dropping the delay in one step would click with a phase jump).
+        // Only a real bypass does this: the graph rebuild it caused recomputes the other
+        // inserts' compensation. A watchdog mute rebuilds nothing, so its delay must stay.
+        let releasing = slot.bypass && slot.fade <= 0.0 && slot.dly_fade > 0.0 && delayed;
         if !bypassed && slot.mix <= 0.0005 && delayed {
             // fully dry: still late by the latency PDC is compensating for
             slot.delay_dry(&mut ins.l[..n], &mut ins.r[..n]);
@@ -4683,6 +4687,11 @@ fn run_chain(
             if w == 0.0 {
                 slot.clear_delay();
             }
+        } else if slot.hog && delayed && slot.fade <= 0.0 {
+            // watchdog mute: the latency this effect reported still feeds the graph's
+            // compensation of the parallel inserts, so its dry keeps playing delayed —
+            // dropping the line would misalign it against them until the next rebuild
+            slot.delay_dry(&mut ins.l[..n], &mut ins.r[..n]);
         } else if fading {
             if let Some(p) = slot.proc.as_mut() {
                 let mix = slot.mix.min(1.0);
@@ -5222,6 +5231,10 @@ mod underrun_tests {
 mod shed_tests {
     use super::*;
 
+    /// `RT_SHED` is process-global: tests that set or read it must not run alongside each
+    /// other or a flag set by one can be consumed by (or cleared into) another's callback.
+    static SHED_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn rt_with_shed(shed_blocks: u32) -> Rt {
         let (_tx, rx) = rtrb::RingBuffer::<Cmd>::new(8);
         let (gtx, _grx) = rtrb::RingBuffer::<Garbage>::new(8);
@@ -5244,6 +5257,7 @@ mod shed_tests {
 
     #[test]
     fn a_set_flag_mutes_the_next_callback_and_is_consumed() {
+        let _g = SHED_LOCK.lock().unwrap();
         let mut rt = rt_with_shed(0);
         let (mut l, mut r) = (vec![0f32; 128], vec![0f32; 128]);
         RT_SHED.store(true, Relaxed);
@@ -5273,6 +5287,7 @@ mod shed_tests {
 
     #[test]
     fn an_offline_render_never_sheds() {
+        let _g = SHED_LOCK.lock().unwrap();
         // a bounce's slow block is just a slower export: hog_watch off means no mute, no
         // late-run, and the flag is not consumed either (the live callback may still need it)
         let mut rt = rt_with_shed(0);
@@ -5336,6 +5351,7 @@ mod shed_tests {
 
     #[test]
     fn a_shed_job_renders_silence_and_marks_the_insert() {
+        let _g = SHED_LOCK.lock().unwrap();
         let shared = Shared::new();
         let mut ins = InsertRt::new(1, 1.0, 0.0, 1.0, true, vec![], 128);
         ins.l[..64].fill(0.5);

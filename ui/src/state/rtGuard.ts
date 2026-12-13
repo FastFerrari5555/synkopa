@@ -15,13 +15,19 @@ const fxLabel = (f: Fx) => f.type === 'plugin' ? (f.plugin?.name ?? 'Plugin') : 
 
 /** Feed one telemetry frame's guard totals. */
 export function noteRtGuard(sheds: number, hogged: number, hogId: number) {
-  if (lastSheds >= 0 && sheds > lastSheds) notify(t('a.guard.shed'), [], 12000);
+  const shedRose = lastSheds >= 0 && sheds > lastSheds;
+  const hogRose = lastHogged >= 0 && hogged > lastHogged;
   lastSheds = sheds;
-  if (lastHogged >= 0 && hogged > lastHogged) {
-    const ff = findFx(hogId);
-    notify(t('a.guard.hog', { name: ff ? fxLabel(ff.f) : '?', ins: ff ? insName(ff.m) : '?' }), [], 12000);
-  }
   lastHogged = hogged;
+  // a notice replaces the one before it: when both counters rose in one frame, both causes
+  // go into a single notice so neither is lost
+  if (hogRose) {
+    const ff = findFx(hogId);
+    const name = ff ? fxLabel(ff.f) : '?', ins = ff ? insName(ff.m) : '?';
+    notify(t(shedRose ? 'a.guard.both' : 'a.guard.hog', { name, ins }), [], 12000);
+  } else if (shedRose) {
+    notify(t('a.guard.shed'), [], 12000);
+  }
 }
 
 /** For tests: forget everything, as at startup. */

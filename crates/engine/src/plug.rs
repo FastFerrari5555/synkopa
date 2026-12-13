@@ -316,6 +316,7 @@ impl PlugBank {
 
     /// Mixes each instance where its notes were played. Before the first host note, use the
     /// channel's audition route so the plugin's own keyboard can sound.
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
         n: usize,
@@ -324,9 +325,10 @@ impl PlugBank {
         chans: &[ChanRt],
         ctx: &ProcessCtx,
         track_dirty: &mut [bool],
+        live: bool,
     ) {
         for s in self.insts.iter_mut() {
-            if crate::rt::rt_shed() {
+            if live && crate::rt::rt_shed() {
                 // realtime shed: unrendered instances hold their queued events for the next
                 // block instead of keeping a blown realtime budget burning
                 break;

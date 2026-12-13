@@ -1034,6 +1034,7 @@ impl VoicePool {
         chans: &[ChanRt],
         track_dirty: &mut [bool],
         bpm: f64,
+        live: bool,
     ) {
         let sr = self.sr;
         let bend = self.bend;
@@ -1043,7 +1044,7 @@ impl VoicePool {
             fx.clear_input();
         }
         for v in self.voices.iter_mut().filter(|v| v.alive) {
-            if crate::rt::rt_shed() {
+            if live && crate::rt::rt_shed() {
                 // realtime shed: unrendered voices stay alive and resume next block instead
                 // of keeping a blown realtime budget burning
                 break;
