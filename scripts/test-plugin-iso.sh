@@ -56,6 +56,11 @@ Manual check, once the app is up:
   Offline renders and plugin scans still run in-process/scan-workers —
   only live plugins are isolated.
 EOF
+        # yabridge plugins (e.g. Serum 2) need the d2d1-dcomp Wine fork on PATH;
+        # it lives alongside the distro wine, installed by setup-yabridge-fedora.sh.
+        for d in "$HOME"/.local/opt/wine-d2d1-dcomp-*/bin; do
+            [ -x "$d/wine" ] && export PATH="$d:$PATH"
+        done
         cd app
         exec env SYNKOPA_PLUGIN_ISO=1 cargo tauri dev
         ;;
