@@ -246,6 +246,19 @@ describe('the gear flips between the plugin window and the settings window', () 
     expect(pw.editorOpen(c.id)).toBe(true);
   });
 
+  it('the gear toggles: pressed again while flipped, it brings the plugin back', async () => {
+    ph.startHeaderSync();
+    const c = await pluginChannel();
+    await ph.flipToSettings(c.id, openSettings);
+    expect(ph.isFlipped(c.id)).toBe(true);
+    // the same gear press on the stand-in header emits plugin-settings again — it unflips
+    await ph.flipToSettings(c.id, openSettings);
+    expect(mock.editorIsFlipped(c.id)).toBe(false);
+    expect(ph.isFlipped(c.id)).toBe(false);
+    expect(ph.tabRect(c.id)).toBeUndefined();
+    expect(pw.editorOpen(c.id)).toBe(true);
+  });
+
   it('a moving tab-flipped window drags its settings panel along', async () => {
     ph.startHeaderSync();
     const c = await pluginChannel();

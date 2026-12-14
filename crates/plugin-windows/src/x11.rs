@@ -125,13 +125,17 @@ struct Win {
     flipped: Cell<bool>,
     saved: Cell<(u32, u32)>,
     /// The settings view's window while an undocked window is flipped — the
-    /// toplevel the header's stand-in lives in (the frame waits unmapped). 0: none.
+    /// toplevel the header's stand-in lives in (the frame waits parked offscreen).
+    /// 0: none.
     host: Cell<XWindow>,
     /// The header's disposable copy inside `host` while an undocked window is
     /// flipped: clicks on it drive this window's state like the real header's —
     /// which never leaves the frame, so a settings window that dies takes only
     /// the copy. 0: none.
     header2: Cell<XWindow>,
+    /// The frame's screen position while it is parked offscreen behind `host` —
+    /// kept mapped (a configure the WM can never lose), `None` when onscreen.
+    parked: Cell<Option<(i32, i32)>>,
 }
 
 /// A move/resize the window manager cannot do — an embedded (child) window's
@@ -475,6 +479,7 @@ fn make_window(
         saved: Cell::new((fw, fh)),
         host: Cell::new(0),
         header2: Cell::new(0),
+        parked: Cell::new(None),
     });
     w.state.embed.set(embed as isize);
     // the dock button exists where the window can leave the app's (embedded only)
@@ -568,9 +573,10 @@ fn body_rect(c: &Conn, w: &Win) -> Option<(i32, i32, i32, i32)> {
 /// Collapse the window to its header (`true`) or restore its plugin area
 /// (`false`) — `set_flipped`'s heart, shared with the dock's unflip. The collapse
 /// is the docked case: a floating window instead hands its place to the settings
-/// view's window (`w.host`) — the frame waits unmapped with the plugin inside,
-/// and a stand-in header (`w.header2`) rides the settings window's top band so
-/// the pair looks and works as one.
+/// view's window (`w.host`) — the frame waits parked offscreen (still mapped, so
+/// the WM cannot lose it) with the plugin inside, and a stand-in header
+/// (`w.header2`) rides the settings window's top band so the pair looks and
+/// works as one.
 fn flip(c: &Rc<Conn>, w: &Rc<Win>, on: bool) {
     let x = &c.conn;
     let hh = header_height(c);
@@ -590,7 +596,7 @@ fn flip(c: &Rc<Conn>, w: &Rc<Win>, on: bool) {
             w.size.set((fw, hh));
         } else {
             header_in(c, w);
-            let _ = x.unmap_window(w.frame);
+            park(c, w);
         }
     } else {
         if w.docked.get() {
@@ -610,15 +616,22 @@ fn flip(c: &Rc<Conn>, w: &Rc<Win>, on: bool) {
                 let _ = x.destroy_window(h2);
             }
             let host = w.host.replace(0);
+            // where the frame returns: where the settings window stands, else
+            // where it stood when parked (a dead host translates to nothing)
+            let at = (host != 0)
+                .then(|| {
+                    x.translate_coordinates(host, c.root, 0, 0)
+                        .ok()
+                        .and_then(|t| t.reply().ok())
+                        .map(|t| (i32::from(t.dst_x), i32::from(t.dst_y)))
+                })
+                .flatten()
+                .or_else(|| w.parked.get());
+            if let Some((ax, ay)) = at {
+                let _ = x.configure_window(w.frame, &ConfigureWindowAux::new().x(ax).y(ay));
+            }
+            w.parked.set(None);
             if host != 0 {
-                if let Some(at) = x
-                    .translate_coordinates(host, c.root, 0, 0)
-                    .ok()
-                    .and_then(|t| t.reply().ok())
-                    .map(|t| (i32::from(t.dst_x), i32::from(t.dst_y)))
-                {
-                    let _ = x.configure_window(w.frame, &ConfigureWindowAux::new().x(at.0).y(at.1));
-                }
                 // out of sight until the UI destroys it — no orphan settings window
                 let _ = x.unmap_window(host);
             }
@@ -670,10 +683,29 @@ fn header_in(c: &Conn, w: &Rc<Win>) {
     paint(c, w);
 }
 
+/// Slide the frame off the screen once its stand-in rides the settings window:
+/// it stays mapped and WM-managed — a client-initiated unmap can leave a
+/// toplevel the WM never remaps (the window was simply gone on unflip), while a
+/// move is a configure the frame survives. No-op until `header2` exists, so a
+/// flip whose settings window never arrives leaves the frame untouched.
+fn park(c: &Conn, w: &Rc<Win>) {
+    if w.header2.get() == 0 || w.parked.get().is_some() {
+        return;
+    }
+    let x = &c.conn;
+    if let Some(at) =
+        x.translate_coordinates(w.frame, c.root, 0, 0).ok().and_then(|t| t.reply().ok()).map(|t| (i32::from(t.dst_x), i32::from(t.dst_y)))
+    {
+        w.parked.set(Some(at));
+        let _ = x.configure_window(w.frame, &ConfigureWindowAux::new().x(-0x4000).y(-0x4000));
+    }
+}
+
 /// Collapse the window to its header (`true`) or restore its plugin area
 /// (`false`). For a floating window `host` is the settings view's own window: the
-/// frame unmaps and the header's stand-in rides it — one OS window that moves,
-/// snaps and closes as one (0: none yet — it slips in when it appears).
+/// frame parks offscreen and the header's stand-in rides it — one OS window that
+/// moves, snaps and closes as one (0: none yet — it slips in when it appears,
+/// and only then does the frame leave the screen).
 /// `None`: the window cannot flip (not embedded).
 pub(crate) fn set_flipped(frame: isize, on: bool, host: XWindow) -> Option<crate::service::Flip> {
     with_win(frame, |c, w| {
@@ -686,8 +718,11 @@ pub(crate) fn set_flipped(frame: isize, on: bool, host: XWindow) -> Option<crate
             if !w.docked.get() && host != 0 && host != w.host.get() {
                 w.host.set(host);
                 if w.flipped.get() {
-                    // already flipped — the window arrived late: the header joins it now
+                    // already flipped — the window arrived late: the header
+                    // joins it and the frame slips off the screen now
                     header_in(c, w);
+                    park(c, w);
+                    let _ = c.conn.flush();
                 }
             }
             if !w.flipped.get() {
@@ -772,11 +807,18 @@ fn apply_dock(c: &Rc<Conn>, w: &Rc<Win>) {
     paint(c, w);
 }
 
-/// The frame's rect on the screen: (x, y, width, height), device pixels.
+/// The frame's rect on the screen: (x, y, width, height), device pixels. A
+/// parked frame reports where it will return — not the offscreen spot.
 fn frame_rect(c: &Conn, w: &Win) -> Option<(i32, i32, i32, i32)> {
-    let at = c.conn.translate_coordinates(w.frame, c.root, 0, 0).ok()?.reply().ok()?;
+    let at = match w.parked.get() {
+        Some(at) => at,
+        None => {
+            let t = c.conn.translate_coordinates(w.frame, c.root, 0, 0).ok()?.reply().ok()?;
+            (i32::from(t.dst_x), i32::from(t.dst_y))
+        }
+    };
     let (fw, fh) = w.size.get();
-    Some((i32::from(at.dst_x), i32::from(at.dst_y), fw as i32, fh as i32))
+    Some((at.0, at.1, fw as i32, fh as i32))
 }
 
 /// The window on the screen: (x, y, width, height).

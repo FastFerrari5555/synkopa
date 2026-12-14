@@ -293,7 +293,12 @@ export function canShowPlugin(id: Id): boolean {
  * flippable plugin window, Synkopa's settings window (`open`) takes its place as before.
  */
 export async function flipToSettings(id: Id, open: (id: Id) => void) {
-  if (isFlipped(id)) return;
+  // the gear toggles: pressed on a flipped window (the stand-in header's gear
+  // emits the same event), it goes back to the plugin view
+  if (isFlipped(id)) {
+    void flipToPlugin(id, () => setWin(null));
+    return;
+  }
   if (editorOpen(id)) {
     const r = await be().pluginEditorFlip(id, true).catch(() => null);
     if (r?.screen) {
