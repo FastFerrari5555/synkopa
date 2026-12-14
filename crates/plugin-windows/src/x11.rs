@@ -92,10 +92,6 @@ const SIZE_BOTTOMLEFT: u32 = 6;
 const SIZE_LEFT: u32 = 7;
 const MOVE: u32 = 8;
 
-/// Where a docked flipped window's plugin area waits: far off the screen, still
-/// mapped (see `flip`).
-const AWAY: i32 = -0x4000;
-
 // XEmbed messages
 const XEMBED_EMBEDDED_NOTIFY: u32 = 0;
 const XEMBED_WINDOW_ACTIVATE: u32 = 1;
@@ -588,23 +584,14 @@ pub(crate) fn move_window(frame: isize, x: i32, y: i32) {
     });
 }
 
-/// Where the app's settings panel docks while flipped: the rect the plugin's
-/// area covers in the full-size window (screen device pixels) — from the frame,
-/// not `embed`, which waits off the screen while flipped.
-fn body_rect(c: &Conn, w: &Win) -> Option<(i32, i32, i32, i32)> {
-    let (x, y, fw, _) = frame_rect(c, w)?;
-    let (hh, b) = (header_height(c) as i32, w.border.get() as i32);
-    let fh = if w.flipped.get() { w.saved.get().1 } else { w.size.get().1 } as i32;
-    Some((x + b, y + hh, (fw - 2 * b).max(1), (fh - hh - b).max(1)))
-}
-
-/// Collapse the window to its header (`true`) or restore its plugin area
-/// (`false`) — `set_flipped`'s heart, shared with the dock's unflip. The collapse
-/// is the docked case: a floating window instead hands its place to the settings
-/// view's window (`w.host`) — the frame waits unmapped with the plugin inside
-/// (once the stand-in is there: `hide_behind`), and a stand-in header
-/// (`w.header2`) rides the settings window's top band so the pair looks and
-/// works as one.
+/// Hide the window for its settings view (`true`) or show it again (`false`) —
+/// `set_flipped`'s heart, shared with the dock's unflip. Docked, the frame
+/// unmaps whole: the settings view is a DOM window of the app's with its own
+/// title bar and drag, nothing native stays on screen. A floating window
+/// instead hands its place to the settings view's OS window (`w.host`) — the
+/// frame waits unmapped with the plugin inside (once the stand-in is there:
+/// `hide_behind`), and a stand-in header (`w.header2`) rides the settings
+/// window's top band so the pair looks and works as one.
 fn flip(c: &Rc<Conn>, w: &Rc<Win>, on: bool) {
     flip_with(c, w, on, true);
 }
@@ -618,38 +605,32 @@ fn flip(c: &Rc<Conn>, w: &Rc<Win>, on: bool) {
 fn flip_with(c: &Rc<Conn>, w: &Rc<Win>, on: bool, remap: bool) -> Option<(i32, i32)> {
     let mut back = None;
     let x = &c.conn;
-    let hh = header_height(c);
     w.flipped.set(on);
     w.state.header.borrow_mut().flipped = on;
     if on {
         w.saved.set(w.size.get());
         if w.docked.get() {
-            // `embed` stays mapped (unmapping it tears the plugin's surface down —
-            // its rebuild is the lag unflip used to pay) but leaves the screen: the
-            // collapsed frame does not clip a plugin that draws with GL (Xwayland
-            // shows it black over the settings panel).
-            let _ = x.configure_window(w.embed, &ConfigureWindowAux::new().y(AWAY));
-            for b in &w.borders {
-                let _ = x.unmap_window(*b);
-            }
-            let (fw, _) = w.size.get();
-            let _ = x.configure_window(w.frame, &ConfigureWindowAux::new().height(hh));
-            w.size.set((fw, hh));
+            // the settings panel is a DOM window of the app's own — title bar and
+            // drag like every floating panel's — so the frame hides whole. A child
+            // window maps/unmaps at will: no window manager answers late, nothing
+            // of the plugin's surface can show, and it all comes back at once.
+            let _ = x.unmap_window(w.frame);
         } else {
             header_in(c, w);
             hide_behind(c, w);
         }
     } else {
         if w.docked.get() {
-            let (fw, sh) = (w.size.get().0, w.saved.get().1);
-            let _ = x.configure_window(w.frame, &ConfigureWindowAux::new().height(sh));
-            w.size.set((fw, sh));
-            // no `layout`: the borders kept their frame-relative places and `embed`
-            // only comes back — a Resized would make the plugin lay out at the size
-            // it already is
-            let _ = x.configure_window(w.embed, &ConfigureWindowAux::new().y(hh as i32));
-            for b in &w.borders {
-                let _ = x.map_window(*b);
+            // a plugin resize asked while flipped waited in `saved`
+            let (fw, sh) = w.saved.get();
+            if (fw, sh) != w.size.get() {
+                let _ = x.configure_window(w.frame, &ConfigureWindowAux::new().width(fw).height(sh));
+                w.size.set((fw, sh));
+                layout(c, w);
+            }
+            if remap {
+                let _ = x.configure_window(w.frame, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
+                let _ = x.map_window(w.frame);
             }
         } else {
             // the header's copy goes first, then the frame takes the settings
@@ -779,7 +760,9 @@ pub(crate) fn set_flipped(frame: isize, on: bool, host: XWindow) -> Option<crate
         } else if w.flipped.get() {
             flip(c, w, false);
         }
-        body_rect(c, w).map(|r| crate::service::Flip { rect: r, frame: outer, docked: w.docked.get(), hh: header_height(c) as i32 })
+        // docked, the DOM panel is a window of its own and covers the frame's
+        // whole rect — title bar and all — so `rect` is the frame's
+        Some(crate::service::Flip { rect: outer, frame: outer, docked: w.docked.get(), hh: header_height(c) as i32 })
     })
     .flatten()
 }
@@ -1009,9 +992,7 @@ fn layout(c: &Conn, w: &Win) {
     let (hh, b) = (header_height(c), w.border.get());
     let (pw, ph) = (fw.saturating_sub(2 * b).max(1), fh.saturating_sub(hh + b).max(1));
     let _ = c.conn.configure_window(w.header, &ConfigureWindowAux::new().width(fw.max(1)).height(hh));
-    // a docked flipped window keeps its plugin off the screen (`flip`)
-    let ey = if w.flipped.get() && w.docked.get() { AWAY } else { hh as i32 };
-    let _ = c.conn.configure_window(w.embed, &ConfigureWindowAux::new().x(b as i32).y(ey).width(pw).height(ph));
+    let _ = c.conn.configure_window(w.embed, &ConfigureWindowAux::new().x(b as i32).y(hh as i32).width(pw).height(ph));
     if let [left, right, bottom] = w.borders[..] {
         let side = fh.saturating_sub(hh).max(1);
         let edge = |x: u32, y: u32, width: u32, height: u32| {
@@ -1257,13 +1238,6 @@ fn dispatch(c: &Rc<Conn>, event: Event) {
                     w.size.set(size);
                     layout(c, &w);
                 }
-                if w.flipped.get() && w.docked.get() {
-                    // the docked settings panel follows the header's moves (a floating
-                    // window's frame moves with the settings window it rides in)
-                    if let Some(r) = body_rect(c, &w) {
-                        crate::service::moved(w.state.tag, r);
-                    }
-                }
             }
         }
         Event::ClientMessage(e) if e.type_ == a.WM_PROTOCOLS && e.format == 32 => {
@@ -1473,12 +1447,7 @@ mod tests {
     fn a_move_drag_never_resizes_the_frame() {
         // the flipped frame is collapsed to the header — below the minimum; a
         // move must keep that size instead of regrowing the frame over the panel
-        let d = Drag {
-            frame: 0,
-            dir: MOVE,
-            root0: (0, 0),
-            geo0: (100, 200, 2559, 67),
-        };
+        let d = Drag { frame: 0, dir: MOVE, root0: (0, 0), geo0: (100, 200, 2559, 67) };
         assert_eq!(drag_rect(&d, (120, 147), 130, 250), (230, 450, 2559, 67));
         // resize drags still clamp against the minimum
         let d = Drag { dir: SIZE_BOTTOM, ..d };

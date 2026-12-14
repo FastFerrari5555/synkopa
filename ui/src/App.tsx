@@ -26,7 +26,7 @@ import { detachedWindows } from './state/detach';
 import { WindowBoundary } from './ui/PanelBoundary';
 import { chanById, routeSelectedChannels } from './state/pattern';
 import { reportDock, reportKeys, reportPin } from './state/pluginWindows';
-import { flipToSettings, onPluginChan, onPluginMove, onPluginView, startHeaderSync } from './state/pluginHeader';
+import { flipToSettings, onPluginChan, onPluginView, startHeaderSync } from './state/pluginHeader';
 import { PluginTabs } from './views/PluginTab';
 import { playlistZoom } from './views/Playlist';
 import { DockGuides, Workspace } from './views/PatDock';
@@ -379,9 +379,6 @@ export function App() {
     // the plugin-view icon in a plugin window's header: back to the plugin from the settings view
     const offView = be().on('plugin-view', onPluginView);
     onCleanup(() => void offView.then(off => off()));
-    // a tab-flipped plugin window moved: its docked settings panel follows the header
-    const offMove = be().on('plugin-move', onPluginMove);
-    onCleanup(() => void offMove.then(off => off()));
     // keys Synkopa took from a focused plugin window: the same handling as in the main window
     // (the typing keyboard plays the selected channel, Space plays / stops, the global shortcuts)
     syncTypingToPlugins();

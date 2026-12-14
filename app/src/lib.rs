@@ -2177,6 +2177,29 @@ async fn plugin_editor_flip(app: St<'_>, handle: AppHandle, fx_id: u64, flipped:
     plugin_header::editor_flip(&handle, fx_id, flipped)
 }
 
+/// Move the plugin window of `fx_id` so its top-left corner sits at (`x`, `y`)
+/// (the main window's logical client coordinates) — a flipped docked window's
+/// DOM panel drags itself and the hidden frame follows, so it reappears there.
+#[tauri::command]
+async fn plugin_editor_move(app: St<'_>, handle: AppHandle, fx_id: u64, x: f64, y: f64) -> R<bool> {
+    if let Some(r) = app.plugins.remote_handle(fx_id) {
+        let at =
+            plugin_header::on_ui(&handle, move |a| plugin_header::MainArea::of(a).map(|m| m.to_screen(x, y)))?.ok_or("no main window")?;
+        return r.move_window(fx_id, at.0, at.1);
+    }
+    plugin_header::editor_move(&handle, fx_id, x, y)
+}
+
+/// Dock the plugin window of `fx_id` inside the main window (`docked`) or float
+/// it on its own — the DOM settings panel's float button while flipped.
+#[tauri::command]
+async fn plugin_editor_dock(app: St<'_>, handle: AppHandle, fx_id: u64, docked: bool) -> R<bool> {
+    if let Some(r) = app.plugins.remote_handle(fx_id) {
+        return Ok(r.set_docked(fx_id, docked)?.unwrap_or(false));
+    }
+    plugin_header::editor_dock(&handle, fx_id, docked)
+}
+
 /// The plugins that were loaded when the last session ended without exiting: the UI asks
 /// once at start, and offers to keep them out of future scans.
 /// The project Synkopa closed on while opening it last time (it was not reopened at start), if
@@ -2704,6 +2727,8 @@ pub fn run(project_arg: Option<&str>) {
             plugin_editor_rect,
             plugin_editor_show,
             plugin_editor_flip,
+            plugin_editor_move,
+            plugin_editor_dock,
             plugin_typing_keys,
             plugin_crash_suspects,
             opening_crash,
@@ -2932,16 +2957,6 @@ fn start_app(tapp: &mut tauri::App, boot: Arc<boot::Boot>, reopen_last: bool) {
         // the settings window survives until the UI unflips: an undocked window's
         // frame still rides inside it — destroy it and the plugin window dies too
         let _ = pv.emit("plugin-view", json!({ "id": id }));
-    }));
-    // a flipped docked window moved: its settings panel follows the header (a floating
-    // window's frame sits inside its settings window — moves are the manager's)
-    let mv = tapp.handle().clone();
-    plugin_windows.set_moved_handler(std::rc::Rc::new(move |id, x, y, w, h| {
-        let main = plugin_header::MainArea::of(&mv);
-        let _ = mv.emit(
-            "plugin-move",
-            json!({ "id": id, "rect": main.map(|m| m.to_logical(x, y, w, h)), "view": main.map(|m| json!({ "w": m.w, "h": m.h })) }),
-        );
     }));
     // the pin in a plugin window's header: the UI keeps the per-plugin choice for next time
     let ph = tapp.handle().clone();

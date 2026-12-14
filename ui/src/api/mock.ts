@@ -4028,14 +4028,29 @@ export class MockBackend implements Backend {
     return true;
   }
   private editorFlipped = new Set<Id>();
-  /** The mock's windows always flip: docked, the settings panel docks where the plugin area
-   * was; undocked (`screen`), the reply's rect is in screen coordinates for a window of its own. */
+  /** The mock's windows always flip: docked, the settings window covers the frame's
+   * whole rect with a title bar of its own; undocked (`screen`), the reply's rect is
+   * in screen coordinates for a window of its own. */
   async pluginEditorFlip(fxId: Id, flipped: boolean) {
     if (!this.editors.has(fxId)) return null;
     if (flipped) this.editorFlipped.add(fxId); else this.editorFlipped.delete(fxId);
     const p = this.editorPos.get(fxId) ?? { x: 300, y: 120 };
     if (!(this.editorDocks.get(fxId) ?? true)) return { screen: true, rect: { x: p.x, y: p.y, w: 600, h: 400 }, hh: 42, view: { w: 1600, h: 900 } };
-    return { rect: { x: p.x, y: p.y + 42, w: 600, h: 358 }, view: { w: 1600, h: 900 } };
+    return { rect: { x: p.x, y: p.y, w: 600, h: 400 }, view: { w: 1600, h: 900 } };
+  }
+  /** A flipped docked window's DOM panel drags the hidden frame: it takes the position. */
+  async pluginEditorMove(fxId: Id, at: { x: number; y: number }) {
+    if (!this.editors.has(fxId)) return false;
+    this.editorPos.set(fxId, { ...at });
+    return true;
+  }
+  /** The settings panel's float button: undock the plugin window (it unflips, like the header's). */
+  async pluginEditorDock(fxId: Id, docked: boolean) {
+    if (!this.editors.has(fxId)) return false;
+    this.editorDocks.set(fxId, docked);
+    if (this.editorFlipped.delete(fxId)) this.emit('plugin-view', { id: fxId });
+    this.emit('plugin-dock', { id: fxId, docked });
+    return docked;
   }
   /** Test hook: what the strip in the header of `fxId`'s window shows (undefined: never pushed). */
   editorHeader(fxId: Id) { return this.editorHeaders.get(fxId); }

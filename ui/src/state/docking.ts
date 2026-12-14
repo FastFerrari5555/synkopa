@@ -202,7 +202,7 @@ export function paneHeadDown(e: PointerEvent, id: PaneId) {
 }
 
 const DOCK_ICON: Record<Edge, string> = { left: 'M4 5h16v14H4z M10 5v14', right: 'M4 5h16v14H4z M14 5v14', bottom: 'M4 5h16v14H4z M4 13h16' };
-const FLOAT_ICON = 'M9 9h11v10H9z M5 15H4V5h11v1';
+export const FLOAT_ICON = 'M9 9h11v10H9z M5 15H4V5h11v1';
 /** Back into the main window: a window with an arrow into it. */
 const ATTACH_ICON = 'M4 5h16v14H4z M4 9h16 M15 12l-4 4 M11 12.5V16h3.5';
 /** The dock / float switch of a panel's title bar (`WinControls`): its glyph shows the edge it docks to. */

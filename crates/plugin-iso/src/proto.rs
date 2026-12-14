@@ -315,6 +315,9 @@ pub mod ctrl_op {
     /// {tag u64, visible u8, x i32, y i32}: map/unmap, moved to (x,y) first
     /// unless both are `i32::MIN`.
     pub const SET_VISIBLE: u8 = 44;
+    /// {tag u64, x i32, y i32}: the top-left corner on the screen — a flipped
+    /// docked window's DOM panel drags the hidden frame, which reappears there.
+    pub const MOVE_WINDOW: u8 = 48;
     /// {tag u64, on u8}: the header's keyboard button (every key to the plugin).
     pub const SET_KEYS_TO_PLUGIN: u8 = 45;
     /// {tag u64, flipped u8}: collapse the window to its header while the app's
@@ -342,9 +345,6 @@ pub mod event_op {
     pub const CHAN: u8 = 5; // {tag u64, chan bytes}
     /// The header's plugin-view icon: back to the plugin from the settings view.
     pub const PLUGIN_VIEW: u8 = 6; // {tag u64}
-    /// A flipped window moved: {tag u64, x i32, y i32, w i32, h i32} — where its
-    /// settings panel should dock now (screen device pixels).
-    pub const MOVED: u8 = 7;
     /// The header's dock button: {tag u64, docked u8} — inside the app's window
     /// or floating on its own (the window has already applied it).
     pub const DOCK: u8 = 8;
@@ -531,9 +531,6 @@ pub enum EventOut<'a> {
     Chan(u64, [i32; 4], &'a wave_plugin_windows::ChanEvent),
     /// The header's plugin-view icon: back to the plugin from the settings view.
     PluginView(u64),
-    /// A flipped window moved: its settings panel's docking rect in screen
-    /// device pixels.
-    Moved(u64, [i32; 4]),
     /// The header's dock button: the window docked into the app's or floated on
     /// its own (it has already reparented).
     Dock(u64, bool),
@@ -582,13 +579,6 @@ pub fn put_event(m: &mut Vec<u8>, e: &EventOut<'_>) {
         EventOut::PluginView(tag) => {
             m.push(event_op::PLUGIN_VIEW);
             put_u64(m, *tag);
-        }
-        EventOut::Moved(tag, rect) => {
-            m.push(event_op::MOVED);
-            put_u64(m, *tag);
-            for v in rect {
-                put_u32(m, *v as u32);
-            }
         }
     }
 }

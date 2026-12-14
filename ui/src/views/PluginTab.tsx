@@ -1,7 +1,9 @@
-// The settings panel docked under a tab-flipped plugin window's header (FL's view
-// tabs: the plugin icon and the gear). The native header stays — the gear is lit
-// on this view — and this panel covers where the plugin's interface was. Its
-// toolbar is one row: the page tabs, the plugin's badge and path, and the tools.
+// The settings view a tab-flipped plugin window trades places with (FL's view
+// tabs: the plugin icon and the gear). Docked, the plugin window's frame hides
+// whole and this panel is a window of the app's own — the same `.win` + `.winhd`
+// every floating panel has, so it drags like they do; the hidden frame is told
+// where the panel went and reappears there on unflip. Its toolbar is one row:
+// the page tabs, the plugin's badge and path, and the tools.
 import { For, Show } from 'solid-js';
 import { t } from '../lib/i18n';
 import { noteName } from '../lib/pitch';
@@ -10,14 +12,19 @@ import { commit } from '../state/edit';
 import { findFx, insName } from '../state/store';
 import { prefs, setPref } from '../state/prefs';
 import { say } from '../state/ui';
-import { isFlipped, tabFlippedIds, tabRect } from '../state/pluginHeader';
+import { be } from '../api/backend';
+import { flipToPlugin, isFlipped, moveTab, tabFlippedIds, tabFront, tabMoved, tabRect } from '../state/pluginHeader';
+import { closeEditor } from '../state/pluginWindows';
 import { osTabHosts } from '../state/plugTab';
 import { Portal, registerDelegatedRoot, unregisterDelegatedRoot } from '@solidjs/web';
-import { onCleanup } from '../lib/reactive';
+import { captureOn, onCleanup } from '../lib/reactive';
+import { moveWindow } from '../ui/drag';
+import { Icon, ICONS } from '../ui/icons';
+import { FLOAT_ICON } from '../state/docking';
 import { PianoKeys } from '../ui/PianoKeys';
 import { PanelBoundary } from '../ui/PanelBoundary';
 import { PluginBody } from './FxWindow';
-import { DeviceIcon, fxDevice } from '../ui/deviceIcons';
+import { channelDevice, DeviceIcon, fxDevice } from '../ui/deviceIcons';
 import { FunctionsPage, funcActive, funcRange } from './ChannelFunc';
 import { chPage, setChPage } from './ChannelWindow';
 import * as A from '../state/actions';
@@ -39,10 +46,28 @@ export function PluginTabs() {
 
 function PluginTab(props: { id: Id }) {
   const r = () => tabRect(props.id);
+  // the window's own title bar: the plugin's icon and name, then the plugin
+  // view, float and close buttons — like every floating panel's `.winhd`
+  const title = () => chanById(props.id)?.name ?? (findFx(props.id) ? A.fxName(findFx(props.id)!.f) : '');
+  const dev = () => { const c = chanById(props.id); return c ? channelDevice(c) : (findFx(props.id) ? fxDevice(findFx(props.id)!.f) : null); };
+  const move = (e: PointerEvent) => moveWindow(e, () => r()!, (x, y) => moveTab(props.id, x, y), () => tabMoved(props.id));
   return (
     <Show when={r() && isFlipped(props.id)}>
       <div class="win plugtab" data-plugtab={props.id}
+        ref={captureOn('pointerdown', () => tabFront(props.id))}
         style={{ left: r()!.x + 'px', top: r()!.y + 'px', width: r()!.w + 'px', height: r()!.h + 'px', 'z-index': r()!.z }}>
+        <div class="winhd" onPointerDown={move}>
+          <Show when={dev()}>{d => <DeviceIcon d={d()} size={16} />}</Show>
+          <span class="title ell">{title()}</span>
+          <div style={{ flex: 1 }} />
+          <button class="iconbtn" title={t('b.cw.pluginTip')} aria-label={t('b.cw.pluginTip')} onClick={() => void flipToPlugin(props.id, () => {})}>
+            <Icon d={ICONS.vst} />
+          </button>
+          <button class="iconbtn dockbtn" title={t('b.dk.floatTip')} aria-label={t('b.dk.floatTip')} onClick={() => void be().pluginEditorDock(props.id, false)}>
+            <Icon d={FLOAT_ICON} size={13} />
+          </button>
+          <button class="closebtn" title={t('b.pe.close')} aria-label={t('b.pe.close')} onClick={() => closeEditor(props.id)}>×</button>
+        </div>
         <PluginTabView id={props.id} />
       </div>
     </Show>

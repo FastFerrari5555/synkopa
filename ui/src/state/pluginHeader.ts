@@ -372,9 +372,24 @@ export function onPluginView({ id }: { id: Id }) {
   if (isFlipped(id)) void flipToPlugin(id, () => setWin(null));
 }
 
-/** A tab-flipped window moved: its docked settings panel follows the header. */
-export function onPluginMove({ id, rect, view }: { id: Id; rect: { x: number; y: number; w: number; h: number }; view?: { w: number; h: number } }) {
-  if (!rect || !tabRects()[id]) return;
-  if (view?.w) zoom = window.innerWidth / view.w;
-  setTabRects(m => ({ ...m, [id]: { ...m[id], x: Math.max(0, Math.round(rect.x * zoom)), y: Math.round(rect.y * zoom), w: Math.round(rect.w * zoom), h: Math.round(rect.h * zoom) } }));
+/** Bring a tab-flipped window's settings panel to the front (its title bar does
+ * on press, like every floating panel's). */
+export function tabFront(id: Id) {
+  if (!tabRects()[id]) return;
+  const z = U.zTop + 1;
+  setU('zTop', z);
+  setTabRects(m => ({ ...m, [id]: { ...m[id], z: outerZ(z) } }));
+}
+
+/** A tab-flipped window's settings panel dragged to (`x`, `y`) by its own title
+ * bar — a DOM move like every floating panel's, instant. The hidden plugin
+ * window's frame is told on the way and at the drop (`be().pluginEditorMove`),
+ * so it reappears where the panel was. */
+export function moveTab(id: Id, x: number, y: number) {
+  if (!tabRects()[id]) return;
+  setTabRects(m => ({ ...m, [id]: { ...m[id], x, y } }));
+}
+export function tabMoved(id: Id) {
+  const r = tabRects()[id];
+  if (r) void be().pluginEditorMove(id, { x: r.x / zoom, y: r.y / zoom }).catch(() => {});
 }

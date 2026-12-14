@@ -235,8 +235,8 @@ describe('the gear flips between the plugin window and the settings window', () 
     await ph.flipToSettings(c.id, openSettings);
     expect(mock.editorIsFlipped(c.id)).toBe(true);
     expect(ph.isFlipped(c.id)).toBe(true);
-    // the panel docks where the window's header is (the mock's window at 300,120 + 42px header): no settings window
-    expect(ph.tabRect(c.id)).toMatchObject({ x: 300, y: 162, w: 600, h: 358 });
+    // the settings window covers the whole frame (the mock's window at 300,120, 600×400): no separate settings window
+    expect(ph.tabRect(c.id)).toMatchObject({ x: 300, y: 120, w: 600, h: 400 });
     expect(wo.win()).toBeNull();
     await ph.flipToPlugin(c.id, () => wo.setWin(null));
     expect(mock.editorIsFlipped(c.id)).toBe(false);
@@ -259,12 +259,14 @@ describe('the gear flips between the plugin window and the settings window', () 
     expect(pw.editorOpen(c.id)).toBe(true);
   });
 
-  it('a moving tab-flipped window drags its settings panel along', async () => {
+  it('a dragged tab-flipped settings panel takes the hidden window along', async () => {
     ph.startHeaderSync();
     const c = await pluginChannel();
     await ph.flipToSettings(c.id, openSettings);
-    ph.onPluginMove({ id: c.id, rect: { x: 500, y: 342, w: 600, h: 358 }, view: { w: 1600, h: 900 } });
-    expect(ph.tabRect(c.id)).toMatchObject({ x: 500, y: 342, w: 600, h: 358 });
+    ph.moveTab(c.id, 500, 342);
+    ph.tabMoved(c.id);
+    expect(ph.tabRect(c.id)).toMatchObject({ x: 500, y: 342 });
+    await vi.waitFor(() => expect(mock.editorAt(c.id)).toEqual({ x: 500, y: 342 }));
     ph.onPluginView({ id: c.id });
     await vi.waitFor(() => expect(mock.editorIsFlipped(c.id)).toBe(false));
     expect(ph.tabRect(c.id)).toBeUndefined();

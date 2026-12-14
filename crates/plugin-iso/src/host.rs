@@ -562,9 +562,6 @@ pub enum WindowEvent {
     Chan(u64, wave_plugin_windows::ChanEvent, Option<(i32, i32, i32, i32)>),
     /// The header's plugin-view icon: back to the plugin from the settings view.
     PluginView(u64),
-    /// A flipped window moved: its settings panel's docking rect (screen
-    /// device pixels).
-    Moved(u64, (i32, i32, i32, i32)),
 }
 
 /// One `event_ring` message → a `WindowEvent` (`None` on a layout this host
@@ -600,14 +597,6 @@ fn decode_event(m: &[u8]) -> Option<WindowEvent> {
             Some(WindowEvent::Chan(tag, e, rect))
         }
         event_op::PLUGIN_VIEW => Some(WindowEvent::PluginView(r.u64()?)),
-        event_op::MOVED => {
-            let tag = r.u64()?;
-            let mut rect = [0; 4];
-            for v in &mut rect {
-                *v = r.i32()?;
-            }
-            Some(WindowEvent::Moved(tag, (rect[0], rect[1], rect[2], rect[3])))
-        }
         _ => None,
     }
 }
@@ -1045,6 +1034,21 @@ impl RemoteHandle {
         match self.shared.request(&link, ctrl_op::SET_DOCKED, &p) {
             Ok(b) => Ok(b.first().copied().map(|v| v != 0)),
             Err(_) => Ok(None),
+        }
+    }
+
+    /// The window tagged `tag`'s top-left corner to (`x`, `y`) on the screen —
+    /// a flipped docked window's DOM panel drags the hidden frame, which
+    /// reappears there on unflip.
+    pub fn move_window(&self, tag: u64, x: i32, y: i32) -> Result<bool, String> {
+        let link = self.shared.live_link().ok_or_else(|| self.gone())?;
+        let mut p = Vec::with_capacity(16);
+        put_u64(&mut p, tag);
+        put_u32(&mut p, x as u32);
+        put_u32(&mut p, y as u32);
+        match self.shared.request(&link, ctrl_op::MOVE_WINDOW, &p) {
+            Ok(b) => Ok(b.first().copied().map(|v| v != 0).unwrap_or(false)),
+            Err(e) => Err(e),
         }
     }
     /// Where the worker's plugin-window events go (`WindowEvent`) — the app

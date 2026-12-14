@@ -64,8 +64,7 @@ export interface EventMap {
   'plugin-chan': PluginChan;
   /** The plugin-view icon in a plugin window's header: back to the plugin from the settings view. */
   'plugin-view': { id: Id };
-  /** A tab-flipped plugin window moved: `rect` is where its settings panel docks (logical client coordinates). */
-  'plugin-move': { id: Id; rect: LogicalRect; view?: { w: number; h: number } };
+
   'library-progress': LibraryProgress;
   /** A voicebank or the g2p pack downloading (`voice_bank_install` / `voice_g2p_install`); `error` set means the install failed. */
   'voice-progress': { name: string; done: number; total: number; error?: string };
@@ -485,9 +484,13 @@ export interface Backend {
   pluginEditorRect(fxId: Id): Promise<{ rect: LogicalRect; view: { w: number; h: number } } | null>;
   /** Hide the plugin window of `fxId` (it stays open) or show it again, first moved to `at` (logical client coordinates). Whether it is open. */
   pluginEditorShow(fxId: Id, visible: boolean, at?: { x: number; y: number }): Promise<boolean>;
-  /** Flip the plugin window of `fxId` to its settings view (frame collapses to the header; `rect` is where the settings panel docks) or back. `null` when it cannot flip — use the window flip then. */
+  /** Flip the plugin window of `fxId` to its settings view (a docked frame hides; `rect` is the frame's whole rect — the DOM settings window covers it, title bar and all) or back. `null` when it cannot flip — use the window flip then. */
   /** `screen` (undocked window): `rect` is the window's rect in screen coordinates — the settings view is a window of its own there, keeping its top `hh` device pixels clear for the header. */
   pluginEditorFlip(fxId: Id, flipped: boolean): Promise<{ rect: LogicalRect; view: { w: number; h: number }; screen?: boolean; hh?: number } | null>;
+  /** Move the plugin window of `fxId` so its top-left corner sits at `at` (logical client coordinates) — a flipped docked window's settings panel drags the hidden frame, which reappears there. */
+  pluginEditorMove(fxId: Id, at: { x: number; y: number }): Promise<boolean>;
+  /** Dock the plugin window of `fxId` inside the main window (`docked`) or float it on its own — the DOM settings panel's float button while flipped. Whether it is docked now. */
+  pluginEditorDock(fxId: Id, docked: boolean): Promise<boolean>;
   /** The plugins that were loaded when the last session ended without exiting (usually empty): Synkopa did not leave through the front door, and one of these may be why. */
   pluginCrashSuspects(): Promise<PluginCrashSuspect[]>;
   /** The project Synkopa closed on while opening it last time (it was not reopened at start), until answered; null when none. */
@@ -884,6 +887,8 @@ export function tauriBackend(): Backend {
     pluginEditorRect: fxId => invoke('plugin_editor_rect', { fxId }),
     pluginEditorShow: (fxId, visible, at) => invoke('plugin_editor_show', { fxId, visible, x: at?.x, y: at?.y }),
     pluginEditorFlip: (fxId, flipped) => invoke('plugin_editor_flip', { fxId, flipped }),
+    pluginEditorMove: (fxId, at) => invoke('plugin_editor_move', { fxId, x: at.x, y: at.y }),
+    pluginEditorDock: (fxId, docked) => invoke('plugin_editor_dock', { fxId, docked }),
     pluginCrashSuspects: () => invoke('plugin_crash_suspects'),
     openingCrash: () => invoke('opening_crash'),
     openingCrashDismiss: () => invoke('opening_crash_dismiss'),

@@ -177,10 +177,11 @@ pub fn set_state(h: &AppHandle, id: u64, strip: Option<StripDto>) -> Result<(), 
 /// returned `rect` (logical client coordinates). `None` when it cannot flip — the
 /// UI falls back to its own window flip.
 /// The `plugin_editor_flip` answer: `rect` is the settings panel's place — for a docked
-/// window, logical client coordinates (the UI docks a DOM panel there); for an undocked
-/// one (`screen`), the window's own rect in logical screen coordinates — its settings
-/// view is a window of exactly that size (detach.rs places it), the header's stand-in
-/// over its top `hh` — device pixels: the view converts with its own pixel ratio.
+/// window, the frame's whole rect in logical client coordinates (the UI covers it with
+/// a DOM window of its own, title bar and all); for an undocked one (`screen`), the
+/// window's own rect in logical screen coordinates — its settings view is a window of
+/// exactly that size (detach.rs places it), the header's stand-in over its top `hh` —
+/// device pixels: the view converts with its own pixel ratio.
 pub fn flip_reply(main: &MainArea, rect: (i32, i32, i32, i32), frame: (i32, i32, i32, i32), docked: bool, hh: i32) -> Value {
     if docked {
         json!({ "rect": main.to_logical(rect.0, rect.1, rect.2, rect.3), "view": { "w": main.w, "h": main.h } })
@@ -198,6 +199,23 @@ pub fn editor_flip(h: &AppHandle, id: u64, flipped: bool) -> Result<Option<Value
         let f = a.state::<Service>().set_flipped(id, flipped, host).ok()??;
         Some(flip_reply(&main, f.rect, f.frame, f.docked, f.hh))
     })
+}
+
+/// Move the plugin window of `id` so its top-left corner sits at (`x`, `y`)
+/// (the main window's logical client coordinates). A flipped docked window's
+/// DOM panel drags itself like every floating panel and tells the hidden frame
+/// where it went — the frame reappears there on unflip.
+pub fn editor_move(h: &AppHandle, id: u64, x: f64, y: f64) -> Result<bool, String> {
+    on_ui(h, move |a| {
+        let at = MainArea::of(a).ok_or_else(|| "no main window".to_string())?.to_screen(x, y);
+        a.state::<Service>().move_window(id, at.0, at.1).map_err(|e| e.to_string())
+    })?
+}
+
+/// Dock the plugin window of `id` inside the main window (`true`) or float it
+/// on its own (`false`) — the DOM panel's float button while flipped.
+pub fn editor_dock(h: &AppHandle, id: u64, docked: bool) -> Result<bool, String> {
+    on_ui(h, move |a| a.state::<Service>().set_docked(id, docked).map(|d| d.unwrap_or(false)).map_err(|e| e.to_string()))?
 }
 
 #[cfg(test)]

@@ -195,7 +195,10 @@ pub struct Label {
 /// app's window) or floats (its panel is a bare OS window under the header).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Flip {
-    /// The rect the plugin's area covered (x, y, width, height, screen device pixels).
+    /// Where the app's settings panel goes — a docked window's DOM panel is a
+    /// window of its own covering the frame's whole rect (title bar and all);
+    /// a floating window's settings view is the OS window `frame` names (x, y,
+    /// width, height, screen device pixels).
     pub rect: (i32, i32, i32, i32),
     /// The frame's own rect before the flip — a floating window's settings view
     /// is a window of exactly this size, the header's stand-in on its top band.
@@ -277,9 +280,6 @@ impl WindowOptions {
 type SettingsHandler = Rc<dyn Fn(u64)>;
 /// What the header's strip calls, with the window's tag.
 pub type ChanHandler = Rc<dyn Fn(u64, &ChanEvent)>;
-/// What a flipped window's moves call: the tag and the header's screen rect (x, y, w, h,
-/// device pixels) — the settings panel docks under it.
-pub type MovedHandler = Rc<dyn Fn(u64, i32, i32, i32, i32)>;
 
 thread_local! {
     static SETTINGS: std::cell::RefCell<Option<SettingsHandler>> = const { std::cell::RefCell::new(None) };
@@ -287,7 +287,6 @@ thread_local! {
     static PINNED: std::cell::RefCell<Option<PinnedHandler>> = const { std::cell::RefCell::new(None) };
     static DOCKED: std::cell::RefCell<Option<PinnedHandler>> = const { std::cell::RefCell::new(None) };
     static CHAN: std::cell::RefCell<Option<ChanHandler>> = const { std::cell::RefCell::new(None) };
-    static MOVED: std::cell::RefCell<Option<MovedHandler>> = const { std::cell::RefCell::new(None) };
     /// The strip the app last gave each tag ([`Service::set_strip`]).
     static STRIPS: std::cell::RefCell<std::collections::HashMap<u64, Strip>> = std::cell::RefCell::new(std::collections::HashMap::new());
 }
@@ -421,16 +420,6 @@ pub(crate) fn plugin_view_requested(tag: u64) {
     }
 }
 
-/// The window tagged `tag` moved while flipped: `rect` is where the app's settings
-/// panel docks (x, y, w, h, screen device pixels). UI thread (called by backends).
-#[cfg_attr(not(any(windows, target_os = "linux", target_os = "macos")), allow(dead_code))]
-pub(crate) fn moved(tag: u64, rect: (i32, i32, i32, i32)) {
-    let handler = MOVED.with(|h| h.borrow().clone());
-    if let Some(handler) = handler {
-        handler(tag, rect.0, rect.1, rect.2, rect.3);
-    }
-}
-
 /// The header's pin was clicked on the window tagged `tag`, now `pinned`. UI thread (called by backends).
 #[cfg_attr(not(any(windows, target_os = "linux", target_os = "macos")), allow(dead_code))]
 pub(crate) fn pinned_requested(tag: u64, pinned: bool) {
@@ -527,13 +516,6 @@ impl Service {
         PLUGIN_VIEW.with(|h| *h.borrow_mut() = Some(handler));
     }
 
-    /// What a flipped window's moves do, with the window's [`WindowOptions::tag`] and the
-    /// rect its settings panel should cover (x, y, w, h, screen device pixels): the app's
-    /// DOM panel follows the header. Call on the UI thread.
-    pub fn set_moved_handler(&self, handler: MovedHandler) {
-        MOVED.with(|h| *h.borrow_mut() = Some(handler));
-    }
-
     /// What a key Synkopa takes from a focused plugin window does (the typing keyboard, Space,
     /// global shortcuts; [`crate::keys`]): called on the UI thread, from inside the message
     /// loop, so it must only hand the key on. Call on the UI thread.
@@ -605,11 +587,24 @@ impl Service {
         Ok(!found.is_empty())
     }
 
+    /// Move the window tagged `tag` so its top-left corner sits at (`x`, `y`)
+    /// (screen device pixels). Unmapped windows move too — a flipped docked
+    /// window's DOM panel drags the hidden frame, which reappears there on
+    /// unflip. `false`: no window for `tag`. UI thread.
+    pub fn move_window(&self, tag: u64, x: i32, y: i32) -> Result<bool, WindowError> {
+        self.check_thread()?;
+        let found = self.windows_tagged(tag);
+        for &hwnd in &found {
+            backend::move_window(hwnd, x, y);
+        }
+        Ok(!found.is_empty())
+    }
+
     /// Flip the window tagged `tag` to its settings view (`true`) or back (`false`):
-    /// the frame collapses to its header and the app's settings panel docks at the
-    /// returned rect — where the plugin's area was (x, y, w, h, screen device
-    /// pixels) — with whether the window is docked (a floating window's panel is a
-    /// window of its own; a docked one's is in the app's window). `Ok(None)`: no
+    /// a docked window's frame hides and the app's settings panel covers the
+    /// returned rect — the frame's whole rect (x, y, w, h, screen device pixels)
+    /// — with whether the window is docked (a floating window's panel is a window
+    /// of its own; a docked one's is in the app's window). `Ok(None)`: no
     /// flippable window for `tag` (not embedded or not open — the app flips its own
     /// window instead). `host` is the settings window the frame slips into while
     /// an undocked window is flipped (0: none — it stays a floating header).

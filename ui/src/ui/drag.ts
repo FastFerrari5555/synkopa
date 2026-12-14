@@ -26,12 +26,12 @@ export function track(move: (e: PointerEvent) => void, up?: ((e: PointerEvent) =
   offs.push(listenGesture('pointermove', move), listenGesture('pointerup', u), listenGesture('pointercancel', u));
 }
 
-/** Move a fixed window by its header. */
-export function moveWindow(e: PointerEvent, get: () => { x: number; y: number; w: number }, set: (x: number, y: number) => void) {
+/** Move a fixed window by its header; `up` runs when the drag lets go. */
+export function moveWindow(e: PointerEvent, get: () => { x: number; y: number; w: number }, set: (x: number, y: number) => void, up?: (e: PointerEvent) => void) {
   if (e.button !== 0 || (e.target as HTMLElement).closest('button,select,input,.miniknob')) return;
   e.preventDefault();
   const sx = e.clientX, sy = e.clientY, o = { ...get() };
-  track(ev => set(clamp(o.x + ev.clientX - sx, 80 - o.w, window.innerWidth - 80), clamp(o.y + ev.clientY - sy, 0, window.innerHeight - 40)), null, 'grabbing');
+  track(ev => set(clamp(o.x + ev.clientX - sx, 80 - o.w, window.innerWidth - 80), clamp(o.y + ev.clientY - sy, 0, window.innerHeight - 40)), up, 'grabbing');
 }
 
 /** How far (px) the pointer may travel between or during the two presses of a double click. */
