@@ -14,7 +14,7 @@ import * as A from '../state/actions';
 import { autoDisplay, autoTweak, autoWheel, captureArmed, capturePair, controlMenu, isAutomated, isOverridden, noteManualTweak, paramMenu, type Tweak } from '../state/automation';
 import { setsLatency } from '../lib/automation';
 import type { AutoTarget } from '../api/types';
-import { locateMatches } from '../state/locate';
+import { locateMatches, locateReq } from '../state/locate';
 import { commit, Gesture, wheelEdit } from '../state/edit';
 import { findFx, insName, plain, S } from '../state/store';
 import { onFxFrame, tele } from '../state/telemetry';
@@ -1229,6 +1229,10 @@ const paramTitle = (p: PluginParam) =>
  * (every format). `id` is the effect's id, or with `instrument` a plugin-instrument channel's (its parameters are
  * automated as `pluginInst` targets, and a plugin that did not load leaves the channel silent rather than passing audio through).
  */
+/** The parameter list of `PluginBody`: its box's height, a row's height (every row the
+ * same: the window is computed from it) and the rows kept beyond each edge of the view. */
+const PARAM_LIST_H = 320, PARAM_ROW_H = 30, PARAM_OVERSCAN = 8;
+
 export function PluginBody(props: { id: Id; plugin?: PluginRef; instrument?: boolean; chromeless?: boolean }) {
   const [params, setParams] = createSignal<PluginParam[]>([]);
   const [err, setErr] = createSignal<string | null>(null);
@@ -1272,7 +1276,38 @@ export function PluginBody(props: { id: Id; plugin?: PluginRef; instrument?: boo
     void be().pluginSetParam(props.id, id, v).catch(e => say(label() + ': ' + String(e)));
     clearTimeout(refresh); refresh = window.setTimeout(load, 200);
   };
-  const shown = () => { const s = q().toLowerCase(); return params().filter(p => !s || p.name.toLowerCase().includes(s) || (p.symbol ?? '').toLowerCase().includes(s)); };
+  const shown = createMemo(() => { const s = q().toLowerCase(); return params().filter(p => !s || p.name.toLowerCase().includes(s) || (p.symbol ?? '').toLowerCase().includes(s)); });
+  // The list is windowed: a synth has thousands of parameters (Vital's VST3: 2983), and a
+  // row each took seconds to build — every time the settings view opened. Only the rows
+  // in view (and a few around them) exist; the block keeps the height of them all.
+  let listBox: HTMLDivElement | undefined;
+  const [listTop, setListTop] = createSignal(0);
+  const [listH, setListH] = createSignal(PARAM_LIST_H);
+  onMount(() => {
+    if (!listBox || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => { const h = listBox!.clientHeight; if (h > 0) setListH(h); });
+    ro.observe(listBox);
+    onCleanup(() => ro.disconnect());
+  });
+  const firstRow = createMemo(() => Math.max(0, Math.floor(listTop() / PARAM_ROW_H) - PARAM_OVERSCAN));
+  const lastRow = createMemo(() => Math.min(shown().length, Math.ceil((listTop() + listH()) / PARAM_ROW_H) + PARAM_OVERSCAN));
+  const rows = createMemo(() => shown().slice(firstRow(), lastRow()));
+  // Locate (the mappings manager): the located parameter's row scrolls into the window —
+  // once per pulse, as soon as the list has it (the view may open for the pulse)
+  let located = -1;
+  effect(() => {
+    const r = locateReq();
+    if (!r || r.gen === located) return;
+    const tg = r.target;
+    const mine = props.instrument ? tg.kind === 'pluginInst' && tg.chanId === props.id : tg.kind === 'plugin' && tg.fxId === props.id;
+    if (!mine) return;
+    const at = shown().findIndex(p => p.id === (tg as { paramId: number }).paramId);
+    if (at < 0 || !listBox) return;
+    located = r.gen;
+    const top = Math.max(0, at * PARAM_ROW_H - (untrack(listH) - PARAM_ROW_H) / 2);
+    listBox.scrollTop = top;
+    setListTop(top);
+  });
   return (
     <div style={{ padding: '12px 14px', display: 'flex', 'flex-direction': 'column', gap: '10px' }}>
       {/* the badge row: gone in the docked settings panel — its toolbar carries it instead */}
@@ -1303,10 +1338,14 @@ export function PluginBody(props: { id: Id; plugin?: PluginRef; instrument?: boo
           </div>
         )}
       </Show>
-      <div style={{ 'max-height': '320px', overflow: 'auto', 'padding-right': '4px' }}>
+      <div ref={el => { listBox = el; }} onScroll={e => setListTop(e.currentTarget.scrollTop)}
+        style={{ 'max-height': PARAM_LIST_H + 'px', overflow: 'auto', 'padding-right': '4px' }}>
+        <Show when={shown().length === 0}><span class="note">{t('c.fx.noParams')}</span></Show>
+        <div style={{ position: 'relative', height: shown().length * PARAM_ROW_H + 'px' }}>
+        <div style={{ position: 'absolute', left: 0, right: 0, top: firstRow() * PARAM_ROW_H + 'px' }}>
         {/* rows keyed by the parameter's id: a value change (a new object per parameter, here and on
             every refresh) updates the row in place, so the slider being dragged stays in the page */}
-        <For each={shown()} keyed={p => p.id} fallback={<span class="note">{t('c.fx.noParams')}</span>}>
+        <For each={rows()} keyed={p => p.id}>
           {p => {
             const id = untrack(() => p().id); // the row's key: the same for the row's whole life
             const target: AutoTarget = props.instrument ? { kind: 'pluginInst', chanId: props.id, paramId: id } : { kind: 'plugin', fxId: props.id, paramId: id };
@@ -1316,7 +1355,7 @@ export function PluginBody(props: { id: Id; plugin?: PluginRef; instrument?: boo
             // pointer-up handler: the capture closes here instead of leaking the gesture
             onCleanup(done);
             return (
-              <div class={['vparam', { 'loc-pulse': locateMatches(target) }]} onContextMenu={e => { e.preventDefault(); e.stopPropagation();
+              <div class={['vparam', { 'loc-pulse': locateMatches(target) }]} style={{ height: PARAM_ROW_H + 'px', 'box-sizing': 'border-box' }} onContextMenu={e => { e.preventDefault(); e.stopPropagation();
                 paramMenu(e.clientX, e.clientY, target, () => set(id, p().def), undefined, { current: p().value, paramLabel: p().name });
               }}>
                 <span class="ell" style={{ font: '12px var(--sans)', color: 'var(--fg)' }} title={paramTitle(p())}>{p().name}</span>
@@ -1353,6 +1392,8 @@ export function PluginBody(props: { id: Id; plugin?: PluginRef; instrument?: boo
             );
           }}
         </For>
+        </div>
+        </div>
       </div>
     </div>
   );
