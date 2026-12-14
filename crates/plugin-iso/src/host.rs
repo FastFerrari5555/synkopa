@@ -1008,9 +1008,10 @@ impl RemoteHandle {
     }
     /// Flip (`true`) or restore (`false`) the window tagged `tag` to its
     /// settings view; answers the settings panel's docking rect (screen device
-    /// pixels). `Ok(None)`: the window cannot flip (not embedded or not open) —
-    /// the app flips its own window instead.
-    pub fn set_flipped(&self, tag: u64, flipped: bool) -> Result<Option<(i32, i32, i32, i32)>, String> {
+    /// pixels) and whether the window is docked (a floating one's panel is a
+    /// window of its own). `Ok(None)`: the window cannot flip (not embedded or
+    /// not open) — the app flips its own window instead.
+    pub fn set_flipped(&self, tag: u64, flipped: bool) -> Result<Option<wave_plugin_windows::Flip>, String> {
         let link = self.shared.live_link().ok_or_else(|| self.gone())?;
         let mut p = Vec::with_capacity(9);
         put_u64(&mut p, tag);
@@ -1019,7 +1020,7 @@ impl RemoteHandle {
             Ok(b) => {
                 let mut r = Read::new(&b);
                 let (x, y, w, h) = (r.i32().unwrap_or(0), r.i32().unwrap_or(0), r.i32().unwrap_or(0), r.i32().unwrap_or(0));
-                Ok(Some((x, y, w, h)))
+                Ok(Some(wave_plugin_windows::Flip { rect: (x, y, w, h), docked: r.u8().unwrap_or(1) != 0 }))
             }
             // "cannot flip" is the fallback answer, not a failure
             Err(_) => Ok(None),

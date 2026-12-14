@@ -293,6 +293,44 @@ test.describe('Mixer', () => {
     await app.evaluate(id => (window as unknown as { __waveMock: { pressEditorView(id: number): void } }).__waveMock.pressEditorView(id), added.id);
     await expect(tab).toBeHidden();
   });
+
+  test('an undocked plugin window flips to a settings window of its own under its header', async ({ app }) => {
+    await app.locator('.strip[data-ins="1"] .nmrow').click();
+    const n0 = ins(1)(await engine(app)).fx.length;
+    await app.getByText('Add effect', { exact: true }).click();
+    const search = app.getByPlaceholder('Search effects, presets and plugins');
+    await search.fill('Decapitator');
+    await search.press('Enter');
+    await pollEngine(app, s => ins(1)(s).fx.length).toBe(n0 + 1);
+    const added = ins(1)(await engine(app)).fx[n0];
+
+    // the plugin's own window is open and undocked: its settings view cannot live in the app's window
+    await app.locator(`.slot[data-motion-fx="${added.id}"]`).click();
+    await expect.poll(() => app.evaluate(async id =>
+      (window as unknown as { __waveMock: { pluginEditorOpen(id: number): Promise<boolean> } }).__waveMock.pluginEditorOpen(id), added.id)).toBe(true);
+    await app.evaluate(id => (window as unknown as { __waveMock: { pressEditorDock(id: number): void } }).__waveMock.pressEditorDock(id), added.id);
+
+    // the gear flips it: a bare OS window under its header with the same settings view
+    const popupP = app.waitForEvent('popup');
+    await app.evaluate(id => (window as unknown as { __waveMock: { pressEditorSettings(id: number): void } }).__waveMock.pressEditorSettings(id), added.id);
+    const popup = await popupP;
+    const slider = popup.locator('.plugtab').getByRole('slider', { name: 'Drive' });
+    await expect(slider).toBeVisible();
+    // and the panel edits the plugin like the docked one does
+    const box = (await slider.boundingBox())!;
+    await popup.mouse.move(box.x + 4, box.y + box.height / 2);
+    await popup.mouse.down();
+    await popup.mouse.move(box.x + box.width - 4, box.y + box.height / 2, { steps: 6 });
+    await popup.mouse.up();
+    await expect.poll(async () => +(await slider.inputValue())).toBeGreaterThan(0.9);
+    await expect.poll(() => app.evaluate(async id => {
+      const be = (window as unknown as { __waveMock: { pluginParams(id: number): Promise<{ name: string; value: number }[]> } }).__waveMock;
+      return (await be.pluginParams(id)).find(p => p.name === 'Drive')!.value;
+    }, added.id)).toBeGreaterThan(0.9);
+    // the play icon flips back: the settings-view window closes
+    await app.evaluate(id => (window as unknown as { __waveMock: { pressEditorView(id: number): void } }).__waveMock.pressEditorView(id), added.id);
+    await expect.poll(() => popup.isClosed()).toBe(true);
+  });
 });
 
 test('resizing the docked Mixer keeps channel strips mounted as the cable lane appears and disappears', async ({ app }) => {

@@ -544,7 +544,8 @@ fn body_rect(c: &Conn, w: &Win) -> Option<(i32, i32, i32, i32)> {
 /// Flip (`true`) or restore (`false`) the settings view: the frame collapses to
 /// its header while the app's panel covers the plugin's place — the header's
 /// gear lights and its plugin icon clicks back. Only embedded windows flip (a
-/// floating window can dock nothing); answers where the panel goes.
+/// window of its own can dock nothing); answers where the panel goes and whether
+/// the window is docked (a floating one's panel is a window of its own).
 /// Collapse the window to its header (`true`) or restore its plugin area
 /// (`false`) — `set_flipped`'s heart, shared with the dock's unflip.
 fn flip(c: &Rc<Conn>, w: &Rc<Win>, on: bool) {
@@ -575,15 +576,15 @@ fn flip(c: &Rc<Conn>, w: &Rc<Win>, on: bool) {
     let _ = x.flush();
 }
 
-pub(crate) fn set_flipped(frame: isize, on: bool) -> Option<(i32, i32, i32, i32)> {
+pub(crate) fn set_flipped(frame: isize, on: bool) -> Option<crate::service::Flip> {
     with_win(frame, |c, w| {
-        if !w.embedded || !w.docked.get() {
+        if !w.embedded {
             return None;
         }
         if w.flipped.get() != on {
             flip(c, w, on);
         }
-        body_rect(c, w)
+        body_rect(c, w).map(|r| crate::service::Flip { rect: r, docked: w.docked.get() })
     })
     .flatten()
 }

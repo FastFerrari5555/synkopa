@@ -452,7 +452,7 @@ pub(crate) fn outer_rect(handle: isize) -> Option<(i32, i32, i32, i32)> {
 
 /// A floating window cannot dock the app's settings panel (X11 embedding only,
 /// for now): the app flips its own window instead.
-pub(crate) fn set_flipped(_handle: isize, _on: bool) -> Option<(i32, i32, i32, i32)> {
+pub(crate) fn set_flipped(_handle: isize, _on: bool) -> Option<crate::service::Flip> {
     None
 }
 

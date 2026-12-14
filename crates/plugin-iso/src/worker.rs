@@ -556,11 +556,13 @@ fn run_ctrl(
                 return (1, b"short message".to_vec());
             };
             match windows.as_ref().and_then(|w| w.set_flipped(tag, flipped != 0).ok().flatten()) {
-                Some((x, y, w, h)) => {
-                    let mut v = Vec::with_capacity(16);
+                Some(f) => {
+                    let ((x, y, w, h), docked) = (f.rect, f.docked);
+                    let mut v = Vec::with_capacity(17);
                     for n in [x, y, w, h] {
                         put_u32(&mut v, n as u32);
                     }
+                    v.push(docked as u8);
                     (0, v)
                 }
                 None => (1, b"no flippable window".to_vec()),

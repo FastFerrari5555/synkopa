@@ -2165,11 +2165,11 @@ async fn plugin_editor_show(app: St<'_>, handle: AppHandle, fx_id: u64, visible:
 #[tauri::command]
 async fn plugin_editor_flip(app: St<'_>, handle: AppHandle, fx_id: u64, flipped: bool) -> R<Option<Value>> {
     if let Some(r) = app.plugins.remote_handle(fx_id) {
-        let Some((x, y, w, h)) = r.set_flipped(fx_id, flipped)? else { return Ok(None) };
+        let Some(f) = r.set_flipped(fx_id, flipped)? else { return Ok(None) };
         let Some(main) = plugin_header::on_ui(&handle, plugin_header::MainArea::of)? else {
             return Err("no main window".into());
         };
-        return Ok(Some(json!({ "rect": main.to_logical(x, y, w, h), "view": { "w": main.w, "h": main.h } })));
+        return Ok(Some(plugin_header::flip_reply(&main, f.rect, f.docked)));
     }
     plugin_header::editor_flip(&handle, fx_id, flipped)
 }
@@ -2923,14 +2923,17 @@ fn start_app(tapp: &mut tauri::App, boot: Arc<boot::Boot>, reopen_last: bool) {
         let _ = sh.emit("plugin-settings", json!({ "id": id }));
     }));
     // the plugin-view icon in a plugin window's header: back to the plugin from
-    // the settings view (the UI unflips it)
+    // the settings view (the UI unflips it; an undocked window's view window goes)
     let pv = tapp.handle().clone();
     plugin_windows.set_plugin_view_handler(std::rc::Rc::new(move |id| {
+        detach::plugtab_close(&pv, id);
         let _ = pv.emit("plugin-view", json!({ "id": id }));
     }));
-    // a flipped window moved: its docked settings panel follows the header
+    // a flipped window moved: its settings view follows the header — a floating
+    // window's is a window of its own, a docked one's a DOM panel in the app's
     let mv = tapp.handle().clone();
     plugin_windows.set_moved_handler(std::rc::Rc::new(move |id, x, y, w, h| {
+        detach::plugtab_move(&mv, id, (x, y, w, h));
         let main = plugin_header::MainArea::of(&mv);
         let _ = mv.emit(
             "plugin-move",

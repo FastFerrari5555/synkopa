@@ -11,6 +11,9 @@ import { findFx, insName } from '../state/store';
 import { prefs, setPref } from '../state/prefs';
 import { say } from '../state/ui';
 import { isFlipped, tabFlippedIds, tabRect } from '../state/pluginHeader';
+import { osTabHosts } from '../state/plugTab';
+import { Portal, registerDelegatedRoot, unregisterDelegatedRoot } from '@solidjs/web';
+import { onCleanup } from '../lib/reactive';
 import { PianoKeys } from '../ui/PianoKeys';
 import { PanelBoundary } from '../ui/PanelBoundary';
 import { PluginBody } from './FxWindow';
@@ -20,9 +23,18 @@ import { chPage, setChPage } from './ChannelWindow';
 import * as A from '../state/actions';
 import { PLUGIN_FORMAT_LABEL, type Channel, type Id, type PluginRef } from '../api/types';
 
-/** One docked settings panel per tab-flipped plugin window. */
+/** One settings panel per tab-flipped plugin window: a DOM panel docked in the app's
+ * window when the plugin window is docked, or the same component portaled into a bare
+ * OS window under its header when it floats (state/plugTab.ts). */
 export function PluginTabs() {
-  return <For each={tabFlippedIds()}>{id => <PluginTab id={id} />}</For>;
+  return (
+    <>
+      <For each={tabFlippedIds()}>{id => <PluginTab id={id} />}</For>
+      <For each={Object.keys(osTabHosts()).map(Number)}>{id => (
+        <Show when={osTabHosts()[id]} keyed>{host => <Show when={isFlipped(id)}><OsPluginTab id={id} host={host} /></Show>}</Show>
+      )}</For>
+    </>
+  );
 }
 
 function PluginTab(props: { id: Id }) {
@@ -31,13 +43,32 @@ function PluginTab(props: { id: Id }) {
     <Show when={r() && isFlipped(props.id)}>
       <div class="win plugtab" data-plugtab={props.id}
         style={{ left: r()!.x + 'px', top: r()!.y + 'px', width: r()!.w + 'px', height: r()!.h + 'px', 'z-index': r()!.z }}>
-        <PanelBoundary name={t('d.ui.pn.chan')}>
-          <Show when={chanById(props.id)} fallback={<FxTab id={props.id} />}>
-            {c => <ChanTab c={c()} />}
-          </Show>
-        </PanelBoundary>
+        <PluginTabView id={props.id} />
       </div>
     </Show>
+  );
+}
+
+/** The settings view in the floating window: same content, portaled into its document
+ * (Detached.tsx's pane does the same for the detached panels). */
+function OsPluginTab(props: { id: Id; host: HTMLElement }) {
+  // Solid hands events to their handlers from a listener on the root it rendered into; the
+  // window's events never reach the main window's root, so its own root listens too
+  const root = props.host.parentElement ?? props.host;
+  registerDelegatedRoot(root);
+  onCleanup(() => unregisterDelegatedRoot(root));
+  return <Portal mount={props.host}><PluginTabView id={props.id} /></Portal>;
+}
+
+/** The settings view itself: the channel's tabs or the effect's list (what a plugin
+ * window flips to, in whatever surface). */
+function PluginTabView(props: { id: Id }) {
+  return (
+    <PanelBoundary name={t('d.ui.pn.chan')}>
+      <Show when={chanById(props.id)} fallback={<FxTab id={props.id} />}>
+        {c => <ChanTab c={c()} />}
+      </Show>
+    </PanelBoundary>
   );
 }
 

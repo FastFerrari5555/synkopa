@@ -4028,12 +4028,15 @@ export class MockBackend implements Backend {
     return true;
   }
   private editorFlipped = new Set<Id>();
-  /** The mock's windows always flip: the settings panel docks where the plugin area was. */
+  /** The mock's windows always flip: docked, the settings panel docks where the plugin area
+   * was; undocked (`screen`), the reply's rect is in screen coordinates for a window of its own. */
   async pluginEditorFlip(fxId: Id, flipped: boolean) {
     if (!this.editors.has(fxId)) return null;
     if (flipped) this.editorFlipped.add(fxId); else this.editorFlipped.delete(fxId);
     const p = this.editorPos.get(fxId) ?? { x: 300, y: 120 };
-    return { rect: { x: p.x, y: p.y + 42, w: 600, h: 358 }, view: { w: 1600, h: 900 } };
+    const rect = { x: p.x, y: p.y + 42, w: 600, h: 358 };
+    if (!(this.editorDocks.get(fxId) ?? true)) return { screen: true, rect, view: { w: 1600, h: 900 } };
+    return { rect, view: { w: 1600, h: 900 } };
   }
   /** Test hook: what the strip in the header of `fxId`'s window shows (undefined: never pushed). */
   editorHeader(fxId: Id) { return this.editorHeaders.get(fxId); }

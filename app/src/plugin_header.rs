@@ -176,11 +176,23 @@ pub fn set_state(h: &AppHandle, id: u64, strip: Option<StripDto>) -> Result<(), 
 /// the frame collapses to its header and the UI's settings panel docks at the
 /// returned `rect` (logical client coordinates). `None` when it cannot flip — the
 /// UI falls back to its own window flip.
+/// The `plugin_editor_flip` answer: `rect` is the settings panel's place — for a docked
+/// window, logical client coordinates (the UI docks a DOM panel there); for an undocked
+/// one (`screen`), logical screen coordinates for its own window.
+pub fn flip_reply(main: &MainArea, rect: (i32, i32, i32, i32), docked: bool) -> Value {
+    if docked {
+        json!({ "rect": main.to_logical(rect.0, rect.1, rect.2, rect.3), "view": { "w": main.w, "h": main.h } })
+    } else {
+        let r = |v: i32| f64::from(v) / main.scale;
+        json!({ "screen": true, "rect": { "x": r(rect.0), "y": r(rect.1), "w": r(rect.2), "h": r(rect.3) }, "view": { "w": main.w, "h": main.h } })
+    }
+}
+
 pub fn editor_flip(h: &AppHandle, id: u64, flipped: bool) -> Result<Option<Value>, String> {
     on_ui(h, move |a| {
         let main = MainArea::of(a)?;
-        let rect = a.state::<Service>().set_flipped(id, flipped).ok()??;
-        Some(json!({ "rect": main.to_logical(rect.0, rect.1, rect.2, rect.3), "view": { "w": main.w, "h": main.h } }))
+        let f = a.state::<Service>().set_flipped(id, flipped).ok()??;
+        Some(flip_reply(&main, f.rect, f.docked))
     })
 }
 

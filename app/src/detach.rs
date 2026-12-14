@@ -31,12 +31,23 @@ const DETACHED: &str = "detached-";
 const PANELS: [&str; 3] = ["rack", "roll", "mix"];
 
 /// The panel a `window.open` asks a window for: only the blank page of a known panel becomes one.
-fn panel_of(url: &Url) -> Option<&'static str> {
+/// `plugtab-<id>` is an undocked plugin window's settings view — a bare panel glued under the
+/// plugin window's own header, one per plugin window (`id`: its window tag).
+fn panel_of(url: &Url) -> Option<String> {
     if url.scheme() != "about" || url.path() != "blank" || url.query().is_some() {
         return None;
     }
     let f = url.fragment()?;
-    PANELS.into_iter().find(|p| *p == f)
+    if let Some(id) = f.strip_prefix("plugtab-") {
+        return id.parse::<u64>().ok().map(|_| f.to_string());
+    }
+    PANELS.into_iter().find(|p| *p == f).map(String::from)
+}
+
+/// The window label of plugin window `tag`'s undocked settings view (one at a time, so a fixed
+/// label: the app repositions and closes it by it).
+pub fn plugtab_label(tag: u64) -> String {
+    format!("{DETACHED}plugtab-{tag}")
 }
 
 /// The label prefix of a panel's windows (a counter follows: a window being destroyed still holds its label).
@@ -48,10 +59,27 @@ fn label_prefix(panel: &str) -> String {
 #[tauri::command]
 pub fn close_detached(app: AppHandle, id: String) {
     let prefix = label_prefix(&id);
+    let exact = format!("{DETACHED}{id}");
     for (label, w) in app.webview_windows() {
-        if label.starts_with(&prefix) {
+        if label.starts_with(&prefix) || label == exact {
             let _ = w.destroy();
         }
+    }
+}
+
+/// Where `tag`'s undocked settings-view window goes now (`rect`: screen device pixels —
+/// the `plugin-move` the worker or the window service reports while flipped).
+pub fn plugtab_move(app: &AppHandle, tag: u64, rect: (i32, i32, i32, i32)) {
+    if let Some(w) = app.get_webview_window(&plugtab_label(tag)) {
+        let _ = w.set_position(tauri::PhysicalPosition::new(rect.0, rect.1));
+        let _ = w.set_size(tauri::PhysicalSize::new(rect.2.max(1) as u32, rect.3.max(1) as u32));
+    }
+}
+
+/// `tag`'s undocked settings-view window is gone — the view unflipped or the plugin window closed.
+pub fn plugtab_close(app: &AppHandle, tag: u64) {
+    if let Some(w) = app.get_webview_window(&plugtab_label(tag)) {
+        let _ = w.destroy();
     }
 }
 
@@ -122,7 +150,14 @@ pub fn new_window<R: Runtime>(app: &AppHandle<R>, url: Url, features: NewWindowF
         log::warn!("refused to open a window for {url}");
         return NewWindowResponse::Deny;
     };
-    let label = format!("{}{}", label_prefix(panel), NEXT.fetch_add(1, Ordering::Relaxed));
+    let plugtab = panel.starts_with("plugtab-");
+    // a plugtab's label is fixed (the plugin window's tag): the app repositions and
+    // closes it by name; a panel's gets a counter (its predecessor may still be dying)
+    let label = if plugtab {
+        plugtab_label(panel[8..].parse().unwrap_or(0))
+    } else {
+        format!("{}{}", label_prefix(&panel), NEXT.fetch_add(1, Ordering::Relaxed))
+    };
     // the page's own corner on screen (`screenX` / `screenY` of the window it remembers): the
     // window goes where that corner lands, so it reopens exactly where it was instead of
     // drifting by its frame each time
@@ -136,6 +171,10 @@ pub fn new_window<R: Runtime>(app: &AppHandle<R>, url: Url, features: NewWindowF
         .on_document_title_changed(|w, title| {
             let _ = w.set_title(&title);
         });
+    // a settings view's window is a bare panel: no frame of its own (the plugin window's
+    // header above it is the title bar), not its own size or a taskbar entry
+    let builder =
+        if plugtab { builder.decorations(false).resizable(false).skip_taskbar(true).min_inner_size(120.0, 40.0) } else { builder };
     // Windows / Linux: owned by the main window, so it minimizes and restores with it and stays
     // in front of it on the same monitor. Not on macOS, where a child window is dragged along
     // with its parent and could not be left on another screen.
@@ -169,7 +208,7 @@ pub fn new_window<R: Runtime>(app: &AppHandle<R>, url: Url, features: NewWindowF
                 let WebviewEvent::DragDrop(d) = e else { return };
                 // CSS px of the page: physical px over the monitor's scale and the page's zoom
                 let scale = to.get_webview_window(&label).and_then(|w| w.scale_factor().ok()).unwrap_or(1.0);
-                let _ = to.emit_to("main", "detached-drop", drop_payload(panel, d, scale * zoom().unwrap_or(1.0)));
+                let _ = to.emit_to("main", "detached-drop", drop_payload(&panel, d, scale * zoom().unwrap_or(1.0)));
             });
             NewWindowResponse::Create { window }
         }
@@ -236,9 +275,12 @@ mod tests {
     #[test]
     fn only_a_known_panels_blank_page_opens_a_window() {
         let p = |s: &str| panel_of(&Url::parse(s).unwrap());
-        assert_eq!(p("about:blank#rack"), Some("rack"));
-        assert_eq!(p("about:blank#roll"), Some("roll"));
-        assert_eq!(p("about:blank#mix"), Some("mix"));
+        assert_eq!(p("about:blank#rack").as_deref(), Some("rack"));
+        assert_eq!(p("about:blank#roll").as_deref(), Some("roll"));
+        assert_eq!(p("about:blank#mix").as_deref(), Some("mix"));
+        assert_eq!(p("about:blank#plugtab-1010").as_deref(), Some("plugtab-1010"));
+        assert_eq!(p("about:blank#plugtab-x"), None);
+        assert_eq!(p("about:blank#plugtab-"), None);
         assert_eq!(p("about:blank"), None);
         assert_eq!(p("about:blank#x"), None);
         assert_eq!(p("about:blank?a=1#mix"), None);

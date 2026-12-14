@@ -17,6 +17,7 @@ import { commit, Gesture, wheelEdit } from './edit';
 import { chanAudible, chanById, chanOp, channels, toggleChanMute, toggleChanSolo } from './pattern';
 import { findFx, insName, plain, S } from './store';
 import { closeEditor, editorOpen, editorsHere, knownWithoutEditor, openEditors, pluginOf, showPlugin } from './pluginWindows';
+import { openOsTab, closeOsTab } from './plugTab';
 import { insertAfterDrag, insertBoxLabel, insertChoiceMenu, pickFreeInsert, type InsertChoice } from '../ui/InsertPicker';
 import { followInsert, showInsert } from './mixView';
 import { outerZ, setWin, win } from './winOrder';
@@ -243,7 +244,9 @@ export function startHeaderSync() {
     effect(() => {
       const cur = win()?.id;
       for (const id of flipped()) {
-        if (tabRects()[id]) {
+        if (osTabs().has(id)) {
+          if (!editorOpen(id)) { unflip(id); clearOs(id); closeOsTab(id); }
+        } else if (tabRects()[id]) {
           if (!editorOpen(id)) { clearTab(id); unflip(id); }
         } else if (id !== cur) { unflip(id); void closeEditor(id); } else if (!editorOpen(id)) { unflip(id); setWin(null); }
       }
@@ -255,6 +258,10 @@ export function startHeaderSync() {
 
 const [flipped, setFlipped] = createSignal<ReadonlySet<Id>>(new Set());
 const unflip = (id: Id) => setFlipped(s => { const n = new Set(s); n.delete(id); return n; });
+// which flipped windows' settings view is a window of its own (undocked plugin window):
+// it outlives `osTabHosts` (a closing popup drops its host before the unflip lands)
+const [osTabs, setOsTabs] = createSignal<ReadonlySet<Id>>(new Set());
+const clearOs = (id: Id) => setOsTabs(s => { if (!s.has(id)) return s; const n = new Set(s); n.delete(id); return n; });
 /** Whether the plugin window of `id` is flipped to Synkopa's settings view. */
 export const isFlipped = (id: Id) => flipped().has(id);
 /** Where each tab-flipped window's settings panel docks ({x, y, w, h} in DOM pixels; `z` its order). */
@@ -289,7 +296,16 @@ export async function flipToSettings(id: Id, open: (id: Id) => void) {
   if (isFlipped(id)) return;
   if (editorOpen(id)) {
     const r = await be().pluginEditorFlip(id, true).catch(() => null);
-    if (r) {
+    if (r?.screen) {
+      // the plugin window floats outside the app's: the settings view is a window of
+      // its own under its header (state/plugTab.ts), the same component either way
+      if (openOsTab(id, r.rect, unid => void flipToPlugin(unid, () => {}))) {
+        setOsTabs(s => new Set(s).add(id));
+        setFlipped(s => new Set(s).add(id));
+        return;
+      }
+      await be().pluginEditorFlip(id, false).catch(() => null);
+    } else if (r) {
       zoom = r.view.w > 0 ? window.innerWidth / r.view.w : 1;
       const z = U.zTop + 1;
       setU('zTop', z);
@@ -312,6 +328,16 @@ export async function flipToSettings(id: Id, open: (id: Id) => void) {
 /** The plugin view again: unflips a tab-flipped window, or the settings window's Plugin
  * button (`close`) puts the plugin window where the settings window was. */
 export async function flipToPlugin(id: Id, close: () => void) {
+  if (isFlipped(id) && osTabs().has(id)) {
+    // unflip first: the cleanup effect must not see a still-flipped window whose
+    // settings view is already gone — it would take that as its settings window
+    // closed and close the editor. Then the OS window, then the frame restores.
+    unflip(id);
+    clearOs(id);
+    closeOsTab(id);
+    await be().pluginEditorFlip(id, false).catch(() => null);
+    return;
+  }
   if (tabRects()[id]) {
     // unflip first: the cleanup effect must not see a still-flipped window whose panel is already gone
     unflip(id);

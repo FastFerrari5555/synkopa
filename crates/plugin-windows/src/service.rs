@@ -190,6 +190,17 @@ pub struct Label {
     pub tag: u64,
 }
 
+/// Where a flipped window's settings view goes: the rect it covers and whether the
+/// plugin window is docked in the app's (its panel then is a DOM element inside the
+/// app's window) or floats (its panel is a bare OS window under the header).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Flip {
+    /// The rect the plugin's area covered (x, y, width, height, screen device pixels).
+    pub rect: (i32, i32, i32, i32),
+    /// Whether the window is docked in the app's.
+    pub docked: bool,
+}
+
 /// How a window should be created.
 #[derive(Debug, Clone)]
 pub struct WindowOptions {
@@ -591,9 +602,11 @@ impl Service {
     /// Flip the window tagged `tag` to its settings view (`true`) or back (`false`):
     /// the frame collapses to its header and the app's settings panel docks at the
     /// returned rect — where the plugin's area was (x, y, w, h, screen device
-    /// pixels). `Ok(None)`: no flippable window for `tag` (not embedded or not
-    /// open — the app flips its own window instead). UI thread.
-    pub fn set_flipped(&self, tag: u64, flipped: bool) -> Result<Option<(i32, i32, i32, i32)>, WindowError> {
+    /// pixels) — with whether the window is docked (a floating window's panel is a
+    /// window of its own; a docked one's is in the app's window). `Ok(None)`: no
+    /// flippable window for `tag` (not embedded or not open — the app flips its own
+    /// window instead). UI thread.
+    pub fn set_flipped(&self, tag: u64, flipped: bool) -> Result<Option<Flip>, WindowError> {
         self.check_thread()?;
         let rect = self.windows_tagged(tag).into_iter().find_map(|h| backend::set_flipped(h, flipped));
         Ok(rect)

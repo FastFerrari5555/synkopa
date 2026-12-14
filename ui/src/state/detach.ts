@@ -81,7 +81,7 @@ function features(id: PaneId): string {
 }
 
 /** Copy the main document's look: stylesheets (and later ones, e.g. a lazily loaded chunk's), the root's theme, zoom and language. */
-function mirrorLook(doc: Document): () => void {
+export function mirrorLook(doc: Document): () => void {
   const copy = (n: Node) => {
     if (n instanceof HTMLStyleElement || (n instanceof HTMLLinkElement && n.rel === 'stylesheet')) {
       const c = n.cloneNode(true) as HTMLElement;

@@ -77,7 +77,7 @@ pub use keys::{keys_to_plugin, set_keys_to_plugin, set_scale_layout, set_typing_
 
 pub use header::{Ctl, InsertView, KnobView, Strip};
 pub use service::{
-    Button, ChanEvent, ChanHandler, Label, Phase, Service, Window, WindowError, WindowEvent, WindowId, WindowOptions, WindowSize,
+    Button, ChanEvent, ChanHandler, Flip, Label, Phase, Service, Window, WindowError, WindowEvent, WindowId, WindowOptions, WindowSize,
     MAX_WINDOW_SIZE, MIN_WINDOW_SIZE, PUMP_INTERVAL_MS,
 };
 
