@@ -580,7 +580,8 @@ fn flip(c: &Rc<Conn>, w: &Rc<Win>, on: bool) {
             let (fw, sh) = (w.size.get().0, w.saved.get().1);
             let _ = x.configure_window(w.frame, &ConfigureWindowAux::new().height(sh));
             w.size.set((fw, sh));
-            layout(c, w);
+            // no `layout`: embed and borders kept their frame-relative places — a
+            // Resized would only make the plugin lay out at the size it already is
         }
         let _ = x.map_window(w.embed);
         for b in &w.borders {

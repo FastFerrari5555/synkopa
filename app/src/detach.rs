@@ -89,10 +89,13 @@ pub fn plugtab_xid(_app: &AppHandle, _tag: u64) -> u32 {
 #[cfg(target_os = "linux")]
 fn attach_plugtab(app: &AppHandle, tag: u64, window: &tauri::WebviewWindow) -> bool {
     let Some(host) = crate::plugin_loop::owner_xid(window).map(|x| x as u32) else { return false };
-    if let Some(r) = app.state::<crate::App>().plugins.remote_handle(tag) {
+    // `try_state`, not `state`: this runs in webkit's create trampoline — a panic
+    // there cannot unwind and takes the process with it
+    let Some(state) = app.try_state::<std::sync::Arc<crate::App>>() else { return false };
+    if let Some(r) = state.plugins.remote_handle(tag) {
         return r.set_flipped(tag, true, host).ok().flatten().is_some();
     }
-    app.state::<wave_plugin_windows::Service>().set_flipped(tag, true, host).ok().flatten().is_some()
+    app.try_state::<wave_plugin_windows::Service>().and_then(|s| s.set_flipped(tag, true, host).ok().flatten()).is_some()
 }
 
 /// Plugin windows exist on X11 only.
