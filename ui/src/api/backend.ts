@@ -487,7 +487,7 @@ export interface Backend {
   pluginEditorShow(fxId: Id, visible: boolean, at?: { x: number; y: number }): Promise<boolean>;
   /** Flip the plugin window of `fxId` to its settings view (frame collapses to the header; `rect` is where the settings panel docks) or back. `null` when it cannot flip — use the window flip then. */
   /** `screen` (undocked window): `rect` is in screen coordinates — the settings view is a window of its own. */
-  pluginEditorFlip(fxId: Id, flipped: boolean): Promise<{ rect: LogicalRect; view: { w: number; h: number }; screen?: boolean } | null>;
+  pluginEditorFlip(fxId: Id, flipped: boolean): Promise<{ rect: LogicalRect; view: { w: number; h: number }; screen?: boolean; hh?: number } | null>;
   /** The plugins that were loaded when the last session ended without exiting (usually empty): Synkopa did not leave through the front door, and one of these may be why. */
   pluginCrashSuspects(): Promise<PluginCrashSuspect[]>;
   /** The project Synkopa closed on while opening it last time (it was not reopened at start), until answered; null when none. */

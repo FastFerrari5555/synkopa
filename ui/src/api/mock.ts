@@ -4034,9 +4034,8 @@ export class MockBackend implements Backend {
     if (!this.editors.has(fxId)) return null;
     if (flipped) this.editorFlipped.add(fxId); else this.editorFlipped.delete(fxId);
     const p = this.editorPos.get(fxId) ?? { x: 300, y: 120 };
-    const rect = { x: p.x, y: p.y + 42, w: 600, h: 358 };
-    if (!(this.editorDocks.get(fxId) ?? true)) return { screen: true, rect, view: { w: 1600, h: 900 } };
-    return { rect, view: { w: 1600, h: 900 } };
+    if (!(this.editorDocks.get(fxId) ?? true)) return { screen: true, rect: { x: p.x, y: p.y, w: 600, h: 400 }, hh: 42, view: { w: 1600, h: 900 } };
+    return { rect: { x: p.x, y: p.y + 42, w: 600, h: 358 }, view: { w: 1600, h: 900 } };
   }
   /** Test hook: what the strip in the header of `fxId`'s window shows (undefined: never pushed). */
   editorHeader(fxId: Id) { return this.editorHeaders.get(fxId); }

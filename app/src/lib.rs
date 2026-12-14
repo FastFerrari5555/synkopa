@@ -2165,11 +2165,14 @@ async fn plugin_editor_show(app: St<'_>, handle: AppHandle, fx_id: u64, visible:
 #[tauri::command]
 async fn plugin_editor_flip(app: St<'_>, handle: AppHandle, fx_id: u64, flipped: bool) -> R<Option<Value>> {
     if let Some(r) = app.plugins.remote_handle(fx_id) {
-        let Some(f) = r.set_flipped(fx_id, flipped)? else { return Ok(None) };
-        let Some(main) = plugin_header::on_ui(&handle, plugin_header::MainArea::of)? else {
+        // the settings window the frame slips into — a GTK call, so on the GTK thread
+        let Some((host, main)) =
+            plugin_header::on_ui(&handle, move |a| plugin_header::MainArea::of(a).map(|main| (detach::plugtab_xid(a, fx_id), main)))?
+        else {
             return Err("no main window".into());
         };
-        return Ok(Some(plugin_header::flip_reply(&main, f.rect, f.docked)));
+        let Some(f) = r.set_flipped(fx_id, flipped, host)? else { return Ok(None) };
+        return Ok(Some(plugin_header::flip_reply(&main, f.rect, f.frame, f.docked, f.hh)));
     }
     plugin_header::editor_flip(&handle, fx_id, flipped)
 }
@@ -2926,14 +2929,14 @@ fn start_app(tapp: &mut tauri::App, boot: Arc<boot::Boot>, reopen_last: bool) {
     // the settings view (the UI unflips it; an undocked window's view window goes)
     let pv = tapp.handle().clone();
     plugin_windows.set_plugin_view_handler(std::rc::Rc::new(move |id| {
-        detach::plugtab_close(&pv, id);
+        // the settings window survives until the UI unflips: an undocked window's
+        // frame still rides inside it — destroy it and the plugin window dies too
         let _ = pv.emit("plugin-view", json!({ "id": id }));
     }));
-    // a flipped window moved: its settings view follows the header — a floating
-    // window's is a window of its own, a docked one's a DOM panel in the app's
+    // a flipped docked window moved: its settings panel follows the header (a floating
+    // window's frame sits inside its settings window — moves are the manager's)
     let mv = tapp.handle().clone();
     plugin_windows.set_moved_handler(std::rc::Rc::new(move |id, x, y, w, h| {
-        detach::plugtab_move(&mv, id, (x, y, w, h));
         let main = plugin_header::MainArea::of(&mv);
         let _ = mv.emit(
             "plugin-move",

@@ -124,6 +124,11 @@ struct Win {
     /// `embed` and the borders are unmapped, and `saved` holds the full size.
     flipped: Cell<bool>,
     saved: Cell<(u32, u32)>,
+    /// While an undocked window is flipped, the frame lives inside the settings
+    /// view's own window (the app's plugtab webview) so the two are one OS
+    /// window: the header rides on its top band. `None` when docked (the frame's
+    /// real parent is the app's window) or not reparented.
+    host: Cell<XWindow>,
 }
 
 /// A move/resize the window manager cannot do — an embedded (child) window's
@@ -465,6 +470,7 @@ fn make_window(
         docked: Cell::new(embedded),
         flipped: Cell::new(false),
         saved: Cell::new((fw, fh)),
+        host: Cell::new(0),
     });
     w.state.embed.set(embed as isize);
     // the dock button exists where the window can leave the app's (embedded only)
@@ -517,6 +523,9 @@ pub(crate) fn hide_window(frame: isize) {
 /// Put the window's top-left corner at (`x`, `y`) on the screen.
 pub(crate) fn move_window(frame: isize, x: i32, y: i32) {
     with_win(frame, |c, w| {
+        // while flipped a floating window's frame rides in its settings window:
+        // the window to move is the host's, the frame follows inside it
+        let win = if w.host.get() != 0 { w.host.get() } else { w.frame };
         // a child's coordinates are its parent's: translate the screen point
         let (x, y) = if w.docked.get() {
             c.conn
@@ -528,7 +537,7 @@ pub(crate) fn move_window(frame: isize, x: i32, y: i32) {
         } else {
             (x, y)
         };
-        let _ = c.conn.configure_window(w.frame, &ConfigureWindowAux::new().x(x).y(y));
+        let _ = c.conn.configure_window(win, &ConfigureWindowAux::new().x(x).y(y));
         let _ = c.conn.flush();
     });
 }
@@ -541,13 +550,10 @@ fn body_rect(c: &Conn, w: &Win) -> Option<(i32, i32, i32, i32)> {
     Some((i32::from(at.dst_x), i32::from(at.dst_y), i32::from(g.width), i32::from(g.height)))
 }
 
-/// Flip (`true`) or restore (`false`) the settings view: the frame collapses to
-/// its header while the app's panel covers the plugin's place — the header's
-/// gear lights and its plugin icon clicks back. Only embedded windows flip (a
-/// window of its own can dock nothing); answers where the panel goes and whether
-/// the window is docked (a floating one's panel is a window of its own).
 /// Collapse the window to its header (`true`) or restore its plugin area
-/// (`false`) — `set_flipped`'s heart, shared with the dock's unflip.
+/// (`false`) — `set_flipped`'s heart, shared with the dock's unflip. Restoring
+/// first slips the frame back out of the settings window it rides in while an
+/// undocked window is flipped — that window can be destroyed right after.
 fn flip(c: &Rc<Conn>, w: &Rc<Win>, on: bool) {
     let x = &c.conn;
     let hh = header_height(c);
@@ -563,6 +569,17 @@ fn flip(c: &Rc<Conn>, w: &Rc<Win>, on: bool) {
         let _ = x.configure_window(w.frame, &ConfigureWindowAux::new().height(hh));
         w.size.set((fw, hh));
     } else {
+        // out of the settings window first — it may be destroyed right after
+        if w.host.replace(0) != 0 {
+            let at = x
+                .translate_coordinates(w.frame, c.root, 0, 0)
+                .ok()
+                .and_then(|t| t.reply().ok())
+                .map(|t| (t.dst_x, t.dst_y))
+                .unwrap_or((0, 0));
+            let _ = x.reparent_window(w.frame, c.root, at.0, at.1);
+            let _ = x.map_window(w.frame);
+        }
         let (fw, sh) = (w.size.get().0, w.saved.get().1);
         let _ = x.configure_window(w.frame, &ConfigureWindowAux::new().height(sh));
         w.size.set((fw, sh));
@@ -576,15 +593,33 @@ fn flip(c: &Rc<Conn>, w: &Rc<Win>, on: bool) {
     let _ = x.flush();
 }
 
-pub(crate) fn set_flipped(frame: isize, on: bool) -> Option<crate::service::Flip> {
+/// Collapse the window to its header (`true`) or restore its plugin area
+/// (`false`). `host` is the settings view's own window for a floating plugin
+/// window: the frame reparents into it, header over its top band, so the two
+/// move as one window (0: none — a floating collapsed header then).
+/// `None`: the window cannot flip (not embedded).
+pub(crate) fn set_flipped(frame: isize, on: bool, host: XWindow) -> Option<crate::service::Flip> {
     with_win(frame, |c, w| {
         if !w.embedded {
             return None;
         }
-        if w.flipped.get() != on {
-            flip(c, w, on);
+        // the settings window gets the frame's own rect — before it collapses
+        let outer = frame_rect(c, w)?;
+        if on {
+            if !w.flipped.get() {
+                flip(c, w, true);
+            }
+            if !w.docked.get() && host != 0 && host != w.host.get() {
+                // the frame becomes the settings window's header — one OS window
+                let _ = c.conn.reparent_window(w.frame, host, 0, 0);
+                let _ = c.conn.configure_window(w.frame, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
+                let _ = c.conn.map_window(w.frame);
+                w.host.set(host);
+            }
+        } else if w.flipped.get() {
+            flip(c, w, false);
         }
-        body_rect(c, w).map(|r| crate::service::Flip { rect: r, docked: w.docked.get() })
+        body_rect(c, w).map(|r| crate::service::Flip { rect: r, frame: outer, docked: w.docked.get(), hh: header_height(c) as i32 })
     })
     .flatten()
 }
@@ -660,14 +695,16 @@ fn apply_dock(c: &Rc<Conn>, w: &Rc<Win>) {
     paint(c, w);
 }
 
+/// The frame's rect on the screen: (x, y, width, height), device pixels.
+fn frame_rect(c: &Conn, w: &Win) -> Option<(i32, i32, i32, i32)> {
+    let at = c.conn.translate_coordinates(w.frame, c.root, 0, 0).ok()?.reply().ok()?;
+    let (fw, fh) = w.size.get();
+    Some((i32::from(at.dst_x), i32::from(at.dst_y), fw as i32, fh as i32))
+}
+
 /// The window on the screen: (x, y, width, height).
 pub(crate) fn outer_rect(frame: isize) -> Option<(i32, i32, i32, i32)> {
-    with_win(frame, |c, w| {
-        let at = c.conn.translate_coordinates(w.frame, c.root, 0, 0).ok()?.reply().ok()?;
-        let (fw, fh) = w.size.get();
-        Some((i32::from(at.dst_x), i32::from(at.dst_y), fw as i32, fh as i32))
-    })
-    .flatten()
+    with_win(frame, |c, w| frame_rect(c, w)).flatten()
 }
 
 /// The owner's tag of one of this module's windows.
@@ -909,7 +946,10 @@ fn resize_edge(w: &Win, which: Option<usize>, x: i32, y: i32) -> Option<u32> {
 /// Hand a pointer drag to the window manager (move or resize).
 fn wm_drag(c: &Conn, w: &Win, root_x: i16, root_y: i16, direction: u32) {
     let _ = c.conn.ungrab_pointer(CURRENT_TIME);
-    let msg = ClientMessageEvent::new(32, w.frame, c.atoms._NET_WM_MOVERESIZE, [root_x as u32, root_y as u32, direction, 1, 1]);
+    // the toplevel the manager moves: the frame itself, or the settings window
+    // it rides in while flipped (the pair moves as one)
+    let top = if w.host.get() != 0 { w.host.get() } else { w.frame };
+    let msg = ClientMessageEvent::new(32, top, c.atoms._NET_WM_MOVERESIZE, [root_x as u32, root_y as u32, direction, 1, 1]);
     let _ = c.conn.send_event(false, c.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, msg);
 }
 
@@ -1018,8 +1058,9 @@ fn dispatch(c: &Rc<Conn>, event: Event) {
                     w.size.set(size);
                     layout(c, &w);
                 }
-                if w.flipped.get() {
-                    // the docked settings panel follows the header's moves
+                if w.flipped.get() && w.docked.get() {
+                    // the docked settings panel follows the header's moves (a floating
+                    // window's frame moves with the settings window it rides in)
                     if let Some(r) = body_rect(c, &w) {
                         crate::service::moved(w.state.tag, r);
                     }

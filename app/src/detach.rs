@@ -67,20 +67,19 @@ pub fn close_detached(app: AppHandle, id: String) {
     }
 }
 
-/// Where `tag`'s undocked settings-view window goes now (`rect`: screen device pixels —
-/// the `plugin-move` the worker or the window service reports while flipped).
-pub fn plugtab_move(app: &AppHandle, tag: u64, rect: (i32, i32, i32, i32)) {
-    if let Some(w) = app.get_webview_window(&plugtab_label(tag)) {
-        let _ = w.set_position(tauri::PhysicalPosition::new(rect.0, rect.1));
-        let _ = w.set_size(tauri::PhysicalSize::new(rect.2.max(1) as u32, rect.3.max(1) as u32));
-    }
+/// The settings window's X11 window — an undocked plugin window's frame reparents into
+/// it while flipped, so the pair is one OS window (0: no such window or not on X11 —
+/// the same `owner_xid` the plugin windows' embed parent comes from).
+#[cfg(target_os = "linux")]
+pub fn plugtab_xid(app: &AppHandle, tag: u64) -> u32 {
+    app.get_webview_window(&plugtab_label(tag)).and_then(|w| crate::plugin_loop::owner_xid(&w)).map(|x| x as u32).unwrap_or(0)
 }
 
-/// `tag`'s undocked settings-view window is gone — the view unflipped or the plugin window closed.
-pub fn plugtab_close(app: &AppHandle, tag: u64) {
-    if let Some(w) = app.get_webview_window(&plugtab_label(tag)) {
-        let _ = w.destroy();
-    }
+/// Plugin-window embedding is X11-only — a settings window for a frame to slip into
+/// exists only there.
+#[cfg(not(target_os = "linux"))]
+pub fn plugtab_xid(_app: &AppHandle, _tag: u64) -> u32 {
+    0
 }
 
 /// The interface scale (View ▸ UI scale) for the detached windows: the main webview zooms itself,

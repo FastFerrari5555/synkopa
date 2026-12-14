@@ -850,13 +850,12 @@ fn remote_window_handler(app: &tauri::AppHandle) -> impl Fn(&wave_plugin_iso::Wi
             let _ = app.emit("plugin-chan", crate::plugin_header::chan_payload(*id, e, crate::plugin_header::MainArea::of(&app), *rect));
         }
         wave_plugin_iso::WindowEvent::PluginView(id) => {
-            // back to the plugin view: an undocked window's settings-view window goes
-            crate::detach::plugtab_close(&app, *id);
+            // back to the plugin view — the UI unflips and closes the settings window
+            // itself: an undocked window's frame still rides inside it
             let _ = app.emit("plugin-view", serde_json::json!({ "id": id }));
         }
         wave_plugin_iso::WindowEvent::Moved(id, (x, y, w, h)) => {
-            // a floating window's settings view follows it (a docked one's is a DOM panel)
-            crate::detach::plugtab_move(&app, *id, (*x, *y, *w, *h));
+            // a flipped docked window moved: its settings panel follows the header
             let main = crate::plugin_header::MainArea::of(&app);
             let _ = app.emit(
                 "plugin-move",

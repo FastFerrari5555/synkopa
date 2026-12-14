@@ -552,17 +552,19 @@ fn run_ctrl(
             (0, vec![])
         }
         ctrl_op::SET_FLIPPED => {
-            let (Some(tag), Some(flipped)) = (r.u64(), r.u8()) else {
+            let (Some(tag), Some(flipped), Some(host)) = (r.u64(), r.u8(), r.u64()) else {
                 return (1, b"short message".to_vec());
             };
-            match windows.as_ref().and_then(|w| w.set_flipped(tag, flipped != 0).ok().flatten()) {
+            match windows.as_ref().and_then(|w| w.set_flipped(tag, flipped != 0, host as u32).ok().flatten()) {
                 Some(f) => {
-                    let ((x, y, w, h), docked) = (f.rect, f.docked);
-                    let mut v = Vec::with_capacity(17);
-                    for n in [x, y, w, h] {
+                    let (x, y, w, h) = f.rect;
+                    let (fx, fy, fw, fh) = f.frame;
+                    let mut v = Vec::with_capacity(37);
+                    for n in [x, y, w, h, fx, fy, fw, fh] {
                         put_u32(&mut v, n as u32);
                     }
-                    v.push(docked as u8);
+                    v.push(f.docked as u8);
+                    put_u32(&mut v, f.hh as u32);
                     (0, v)
                 }
                 None => (1, b"no flippable window".to_vec()),
