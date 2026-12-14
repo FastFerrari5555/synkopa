@@ -611,9 +611,13 @@ pub(crate) fn set_flipped(frame: isize, on: bool, host: XWindow) -> Option<crate
                 let (hh, b) = (header_height(c), w.border.get());
                 let (fw, fh) = w.size.get();
                 let _ = c.conn.reparent_window(host, w.frame, b as i16, hh as i16);
+                // above the embed it covers — a reparent does not promise the top
                 let _ = c.conn.configure_window(
                     host,
-                    &ConfigureWindowAux::new().width(fw.saturating_sub(2 * b).max(1)).height(fh.saturating_sub(hh + b).max(1)),
+                    &ConfigureWindowAux::new()
+                        .width(fw.saturating_sub(2 * b).max(1))
+                        .height(fh.saturating_sub(hh + b).max(1))
+                        .stack_mode(StackMode::ABOVE),
                 );
                 let _ = c.conn.map_window(host);
                 let _ = c.conn.flush();
