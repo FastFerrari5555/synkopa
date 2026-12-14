@@ -1155,9 +1155,12 @@ fn drag_rect(d: &Drag, min: (i32, i32), root_x: i32, root_y: i32) -> (i32, i32, 
     let (dx, dy) = (root_x - d.root0.0, root_y - d.root0.1);
     let (mut x, mut y, mut w, mut h) = d.geo0;
     match d.dir {
+        // a move never resizes: geo0's size holds, even below the minimum — a
+        // flipped window's frame is collapsed to its header on purpose
         MOVE => {
             x += dx;
             y += dy;
+            return (x, y, w, h);
         }
         dir => {
             if matches!(dir, SIZE_TOPLEFT | SIZE_LEFT | SIZE_BOTTOMLEFT) {
@@ -1464,5 +1467,21 @@ mod tests {
         assert_eq!(parse_xft_dpi("Xcursor.size: 24"), None);
         assert_eq!(parse_xft_dpi("Xft.dpi: 0"), None, "nonsense is ignored");
         assert!((scale_of(144) - 1.5).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_move_drag_never_resizes_the_frame() {
+        // the flipped frame is collapsed to the header — below the minimum; a
+        // move must keep that size instead of regrowing the frame over the panel
+        let d = Drag {
+            frame: 0,
+            dir: MOVE,
+            root0: (0, 0),
+            geo0: (100, 200, 2559, 67),
+        };
+        assert_eq!(drag_rect(&d, (120, 147), 130, 250), (230, 450, 2559, 67));
+        // resize drags still clamp against the minimum
+        let d = Drag { dir: SIZE_BOTTOM, ..d };
+        assert_eq!(drag_rect(&d, (120, 147), 0, 10), (100, 200, 2559, 147));
     }
 }
