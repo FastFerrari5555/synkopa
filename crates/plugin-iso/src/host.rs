@@ -1023,12 +1023,7 @@ impl RemoteHandle {
                 let mut i32s = || [r.i32().unwrap_or(0), r.i32().unwrap_or(0), r.i32().unwrap_or(0), r.i32().unwrap_or(0)];
                 let [x, y, w, h] = i32s();
                 let [fx, fy, fw, fh] = i32s();
-                Ok(Some(wave_plugin_windows::Flip {
-                    rect: (x, y, w, h),
-                    frame: (fx, fy, fw, fh),
-                    docked: r.u8().unwrap_or(1) != 0,
-                    hh: r.i32().unwrap_or(0),
-                }))
+                Ok(Some(wave_plugin_windows::Flip { rect: (x, y, w, h), frame: (fx, fy, fw, fh), docked: r.u8().unwrap_or(1) != 0 }))
             }
             // "cannot flip" is the fallback answer, not a failure
             Err(_) => Ok(None),

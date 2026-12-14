@@ -197,14 +197,11 @@ pub struct Label {
 pub struct Flip {
     /// The rect the plugin's area covered (x, y, width, height, screen device pixels).
     pub rect: (i32, i32, i32, i32),
-    /// The frame's own rect before the flip — a floating window's settings view is
-    /// a window of exactly this size (the frame reparents into it, header on top).
+    /// The frame's own rect before the flip — a floating window's settings view
+    /// opens at this rect, then embeds inside the frame at the plugin's place.
     pub frame: (i32, i32, i32, i32),
     /// Whether the window is docked in the app's.
     pub docked: bool,
-    /// The header's height (screen device pixels) — the band the frame covers
-    /// inside the settings window it reparents into.
-    pub hh: i32,
 }
 
 /// How a window should be created.

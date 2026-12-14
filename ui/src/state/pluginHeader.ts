@@ -298,9 +298,9 @@ export async function flipToSettings(id: Id, open: (id: Id) => void) {
     const r = await be().pluginEditorFlip(id, true).catch(() => null);
     if (r?.screen) {
       // the plugin window floats outside the app's: the settings view is a window of
-      // its own — the plugin window's very rect — and the collapsed frame slips into
-      // it once it exists, so the pair is one OS window (state/plugTab.ts)
-      if (openOsTab(id, r.rect, r.hh ?? 0, unid => void flipToPlugin(unid, () => {}))) {
+      // its own at the plugin area's place — it slips inside the frame once it exists,
+      // so the pair is one OS window (state/plugTab.ts)
+      if (openOsTab(id, r.body ?? r.rect, unid => void flipToPlugin(unid, () => {}))) {
         await be().pluginEditorFlip(id, true).catch(() => null);
         setOsTabs(s => new Set(s).add(id));
         setFlipped(s => new Set(s).add(id));
@@ -333,8 +333,8 @@ export async function flipToPlugin(id: Id, close: () => void) {
   if (isFlipped(id) && osTabs().has(id)) {
     // unflip first: the cleanup effect must not see a still-flipped window whose
     // settings view is already gone — it would take that as its settings window
-    // closed and close the editor. The frame reparents out of the settings window
-    // before that window is destroyed — a child dies with its parent.
+    // closed and close the editor. The settings window unmaps inside the frame
+    // before it is destroyed, so the plugin area never flickers through.
     unflip(id);
     clearOs(id);
     await be().pluginEditorFlip(id, false).catch(() => null);

@@ -2172,7 +2172,7 @@ async fn plugin_editor_flip(app: St<'_>, handle: AppHandle, fx_id: u64, flipped:
             return Err("no main window".into());
         };
         let Some(f) = r.set_flipped(fx_id, flipped, host)? else { return Ok(None) };
-        return Ok(Some(plugin_header::flip_reply(&main, f.rect, f.frame, f.docked, f.hh)));
+        return Ok(Some(plugin_header::flip_reply(&main, f.rect, f.frame, f.docked)));
     }
     plugin_header::editor_flip(&handle, fx_id, flipped)
 }

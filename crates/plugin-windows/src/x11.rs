@@ -124,10 +124,9 @@ struct Win {
     /// `embed` and the borders are unmapped, and `saved` holds the full size.
     flipped: Cell<bool>,
     saved: Cell<(u32, u32)>,
-    /// While an undocked window is flipped, the frame lives inside the settings
-    /// view's own window (the app's plugtab webview) so the two are one OS
-    /// window: the header rides on its top band. `None` when docked (the frame's
-    /// real parent is the app's window) or not reparented.
+    /// The settings view's window while an undocked window is flipped: the app's
+    /// plugtab webview reparented into the frame at the plugin's place — the pair
+    /// is one OS window by construction (the frame stays the top level). 0: none.
     host: Cell<XWindow>,
 }
 
@@ -523,9 +522,6 @@ pub(crate) fn hide_window(frame: isize) {
 /// Put the window's top-left corner at (`x`, `y`) on the screen.
 pub(crate) fn move_window(frame: isize, x: i32, y: i32) {
     with_win(frame, |c, w| {
-        // while flipped a floating window's frame rides in its settings window:
-        // the window to move is the host's, the frame follows inside it
-        let win = if w.host.get() != 0 { w.host.get() } else { w.frame };
         // a child's coordinates are its parent's: translate the screen point
         let (x, y) = if w.docked.get() {
             c.conn
@@ -537,7 +533,7 @@ pub(crate) fn move_window(frame: isize, x: i32, y: i32) {
         } else {
             (x, y)
         };
-        let _ = c.conn.configure_window(win, &ConfigureWindowAux::new().x(x).y(y));
+        let _ = c.conn.configure_window(w.frame, &ConfigureWindowAux::new().x(x).y(y));
         let _ = c.conn.flush();
     });
 }
@@ -551,9 +547,9 @@ fn body_rect(c: &Conn, w: &Win) -> Option<(i32, i32, i32, i32)> {
 }
 
 /// Collapse the window to its header (`true`) or restore its plugin area
-/// (`false`) — `set_flipped`'s heart, shared with the dock's unflip. Restoring
-/// first slips the frame back out of the settings window it rides in while an
-/// undocked window is flipped — that window can be destroyed right after.
+/// (`false`) — `set_flipped`'s heart, shared with the dock's unflip. The collapse
+/// is the docked case: a floating window keeps its size — the settings view is a
+/// window reparented into it at the plugin's place (`w.host`).
 fn flip(c: &Rc<Conn>, w: &Rc<Win>, on: bool) {
     let x = &c.conn;
     let hh = header_height(c);
@@ -565,25 +561,27 @@ fn flip(c: &Rc<Conn>, w: &Rc<Win>, on: bool) {
         for b in &w.borders {
             let _ = x.unmap_window(*b);
         }
-        let (fw, _) = w.size.get();
-        let _ = x.configure_window(w.frame, &ConfigureWindowAux::new().height(hh));
-        w.size.set((fw, hh));
-    } else {
-        // out of the settings window first — it may be destroyed right after
-        if w.host.replace(0) != 0 {
-            let at = x
-                .translate_coordinates(w.frame, c.root, 0, 0)
-                .ok()
-                .and_then(|t| t.reply().ok())
-                .map(|t| (t.dst_x, t.dst_y))
-                .unwrap_or((0, 0));
-            let _ = x.reparent_window(w.frame, c.root, at.0, at.1);
-            let _ = x.map_window(w.frame);
+        if w.docked.get() {
+            let (fw, _) = w.size.get();
+            let _ = x.configure_window(w.frame, &ConfigureWindowAux::new().height(hh));
+            w.size.set((fw, hh));
         }
-        let (fw, sh) = (w.size.get().0, w.saved.get().1);
-        let _ = x.configure_window(w.frame, &ConfigureWindowAux::new().height(sh));
-        w.size.set((fw, sh));
-        layout(c, w);
+    } else {
+        // the settings window inside a floating frame is unmapped first — the UI
+        // destroys it right after; a child dies with its parent, not the reverse.
+        // The keyboard's focus (a reparented window is no toplevel the manager
+        // could focus — set_flipped handed it the focus) goes back to the app's.
+        let host = w.host.replace(0);
+        if host != 0 {
+            let _ = x.unmap_window(host);
+            let _ = x.set_input_focus(InputFocus::PARENT, w.parent, CURRENT_TIME);
+        }
+        if w.docked.get() {
+            let (fw, sh) = (w.size.get().0, w.saved.get().1);
+            let _ = x.configure_window(w.frame, &ConfigureWindowAux::new().height(sh));
+            w.size.set((fw, sh));
+            layout(c, w);
+        }
         let _ = x.map_window(w.embed);
         for b in &w.borders {
             let _ = x.map_window(*b);
@@ -594,32 +592,40 @@ fn flip(c: &Rc<Conn>, w: &Rc<Win>, on: bool) {
 }
 
 /// Collapse the window to its header (`true`) or restore its plugin area
-/// (`false`). `host` is the settings view's own window for a floating plugin
-/// window: the frame reparents into it, header over its top band, so the two
-/// move as one window (0: none — a floating collapsed header then).
+/// (`false`). For a floating window `host` is the settings view's own window: it
+/// reparents into the frame at the plugin's place — one OS window that moves,
+/// snaps and closes as one (0: none yet — it slips in when it appears).
 /// `None`: the window cannot flip (not embedded).
 pub(crate) fn set_flipped(frame: isize, on: bool, host: XWindow) -> Option<crate::service::Flip> {
     with_win(frame, |c, w| {
         if !w.embedded {
             return None;
         }
-        // the settings window gets the frame's own rect — before it collapses
+        // the settings window gets the frame's own rect — before any change
         let outer = frame_rect(c, w)?;
         if on {
             if !w.flipped.get() {
                 flip(c, w, true);
             }
             if !w.docked.get() && host != 0 && host != w.host.get() {
-                // the frame becomes the settings window's header — one OS window
-                let _ = c.conn.reparent_window(w.frame, host, 0, 0);
-                let _ = c.conn.configure_window(w.frame, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
-                let _ = c.conn.map_window(w.frame);
+                let (hh, b) = (header_height(c), w.border.get());
+                let (fw, fh) = w.size.get();
+                let _ = c.conn.reparent_window(host, w.frame, b as i16, hh as i16);
+                let _ = c.conn.configure_window(
+                    host,
+                    &ConfigureWindowAux::new().width(fw.saturating_sub(2 * b).max(1)).height(fh.saturating_sub(hh + b).max(1)),
+                );
+                let _ = c.conn.map_window(host);
+                // a reparented window is no toplevel the manager would focus: hand the
+                // settings view the keyboard itself (RevertToParent frees it on its death)
+                let _ = c.conn.set_input_focus(InputFocus::PARENT, host, CURRENT_TIME);
+                let _ = c.conn.flush();
                 w.host.set(host);
             }
         } else if w.flipped.get() {
             flip(c, w, false);
         }
-        body_rect(c, w).map(|r| crate::service::Flip { rect: r, frame: outer, docked: w.docked.get(), hh: header_height(c) as i32 })
+        body_rect(c, w).map(|r| crate::service::Flip { rect: r, frame: outer, docked: w.docked.get() })
     })
     .flatten()
 }
@@ -948,7 +954,7 @@ fn wm_drag(c: &Conn, w: &Win, root_x: i16, root_y: i16, direction: u32) {
     let _ = c.conn.ungrab_pointer(CURRENT_TIME);
     // the toplevel the manager moves: the frame itself, or the settings window
     // it rides in while flipped (the pair moves as one)
-    let top = if w.host.get() != 0 { w.host.get() } else { w.frame };
+    let top = w.frame;
     let msg = ClientMessageEvent::new(32, top, c.atoms._NET_WM_MOVERESIZE, [root_x as u32, root_y as u32, direction, 1, 1]);
     let _ = c.conn.send_event(false, c.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, msg);
 }

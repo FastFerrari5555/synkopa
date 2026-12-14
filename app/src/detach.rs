@@ -67,19 +67,38 @@ pub fn close_detached(app: AppHandle, id: String) {
     }
 }
 
-/// The settings window's X11 window — an undocked plugin window's frame reparents into
-/// it while flipped, so the pair is one OS window (0: no such window or not on X11 —
+/// The settings window's X11 window — it reparents into an undocked plugin window's
+/// frame while flipped, so the pair is one OS window (0: no such window or not on X11 —
 /// the same `owner_xid` the plugin windows' embed parent comes from).
 #[cfg(target_os = "linux")]
 pub fn plugtab_xid(app: &AppHandle, tag: u64) -> u32 {
     app.get_webview_window(&plugtab_label(tag)).and_then(|w| crate::plugin_loop::owner_xid(&w)).map(|x| x as u32).unwrap_or(0)
 }
 
-/// Plugin-window embedding is X11-only — a settings window for a frame to slip into
+/// Plugin-window embedding is X11-only — a settings window to embed into a frame
 /// exists only there.
 #[cfg(not(target_os = "linux"))]
 pub fn plugtab_xid(_app: &AppHandle, _tag: u64) -> u32 {
     0
+}
+
+/// The settings-view window just built embeds into the plugin window's frame at the
+/// plugin's place (x11 `set_flipped`): attach it the moment it exists — its XID is
+/// surely realized here, where a lookup after `window.open` returns could still race
+/// the window's creation. `false`: nowhere to attach — it stays a bare window then.
+#[cfg(target_os = "linux")]
+fn attach_plugtab(app: &AppHandle, tag: u64, window: &tauri::WebviewWindow) -> bool {
+    let Some(host) = crate::plugin_loop::owner_xid(window).map(|x| x as u32) else { return false };
+    if let Some(r) = app.state::<crate::App>().plugins.remote_handle(tag) {
+        return r.set_flipped(tag, true, host).ok().flatten().is_some();
+    }
+    app.state::<wave_plugin_windows::Service>().set_flipped(tag, true, host).ok().flatten().is_some()
+}
+
+/// Plugin windows exist on X11 only.
+#[cfg(not(target_os = "linux"))]
+fn attach_plugtab(_app: &AppHandle, _tag: u64, _window: &tauri::WebviewWindow) -> bool {
+    false
 }
 
 /// The interface scale (View ▸ UI scale) for the detached windows: the main webview zooms itself,
@@ -144,7 +163,7 @@ fn screens<R: Runtime>(app: &AppHandle<R>) -> Vec<Screen> {
 }
 
 /// The `on_new_window` handler of the main webview.
-pub fn new_window<R: Runtime>(app: &AppHandle<R>, url: Url, features: NewWindowFeatures) -> NewWindowResponse<R> {
+pub fn new_window(app: &AppHandle, url: Url, features: NewWindowFeatures) -> NewWindowResponse<tauri::Wry> {
     let Some(panel) = panel_of(&url) else {
         log::warn!("refused to open a window for {url}");
         return NewWindowResponse::Deny;
@@ -190,7 +209,10 @@ pub fn new_window<R: Runtime>(app: &AppHandle<R>, url: Url, features: NewWindowF
     };
     match builder.build() {
         Ok(window) => {
-            if let Some(p) = page_at {
+            // a plugtab embeds into the plugin window's frame the moment it exists —
+            // a window that attached takes its place inside the frame, not a screen corner
+            let embedded = plugtab && attach_plugtab(app, panel[8..].parse().unwrap_or(0), &window);
+            if let (Some(p), false) = (page_at, embedded) {
                 let monitors = screens(app);
                 // no monitor list (an odd platform): trust the place rather than move it
                 if monitors.is_empty() || reachable(p.x, p.y, width, &monitors) {

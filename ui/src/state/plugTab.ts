@@ -2,9 +2,9 @@
 // window's header cannot reach a window the app's does not contain, so like the
 // detached panels (state/detach.ts) it is a bare OS window instead — `window.open`
 // (app/src/detach.rs turns it into one), the same component in the same store rendered
-// through a portal. And it is still one window: the plugin window's collapsed frame
-// reparents into it (x11 set_flipped), header over its top `hh` pixels — the webview
-// keeps clear with the host's top offset.
+// through a portal. And it is still one window: it reparents into the plugin window's
+// frame at the plugin's place (x11 set_flipped), so the pair moves, snaps and closes
+// as one — the same way a plugin's own window embeds.
 import { createSignal } from '../lib/reactive';
 import { addSurface, removeSurface } from '../ui/surfaces';
 import { modalOpen } from '../ui/modal';
@@ -21,9 +21,9 @@ const pops = new Map<Id, Pop>();
 const BLOCKED = ['pointerdown', 'mousedown', 'pointerup', 'click', 'dblclick', 'auxclick', 'contextmenu', 'wheel', 'keydown', 'keyup'] as const;
 
 /** The window of `id`'s settings view is gone: `gone()` unflips the plugin window.
- * `rect` is the window's own rect — the plugin window's, header included; the frame
- * reparents into its top `hh` pixels, so the portal's host starts below them. */
-export function openOsTab(id: Id, rect: LogicalRect, hh: number, gone: (id: Id) => void): boolean {
+ * `rect` is the plugin area's rect — where the window sits until it embeds inside
+ * the frame (and where a standalone one belongs if it never does). */
+export function openOsTab(id: Id, rect: LogicalRect, gone: (id: Id) => void): boolean {
   if (pops.has(id)) return true;
   let w: Window | null = null;
   try {
@@ -43,7 +43,7 @@ export function openOsTab(id: Id, rect: LogicalRect, hh: number, gone: (id: Id) 
   app.addEventListener('contextmenu', e => e.preventDefault());
   const host = doc.createElement('div');
   host.className = 'win plugtab';
-  host.style.cssText = `position:fixed;left:0;right:0;bottom:0;top:${Math.round(hh)}px`;
+  host.style.cssText = 'position:fixed;inset:0';
   app.appendChild(host); doc.body.appendChild(app);
   // a dialog open in the main window has the app to itself (detach.ts): a press or key in
   // this window does nothing but bring the main window (and the dialog) up

@@ -559,12 +559,11 @@ fn run_ctrl(
                 Some(f) => {
                     let (x, y, w, h) = f.rect;
                     let (fx, fy, fw, fh) = f.frame;
-                    let mut v = Vec::with_capacity(37);
+                    let mut v = Vec::with_capacity(33);
                     for n in [x, y, w, h, fx, fy, fw, fh] {
                         put_u32(&mut v, n as u32);
                     }
                     v.push(f.docked as u8);
-                    put_u32(&mut v, f.hh as u32);
                     (0, v)
                 }
                 None => (1, b"no flippable window".to_vec()),

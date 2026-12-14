@@ -180,12 +180,13 @@ pub fn set_state(h: &AppHandle, id: u64, strip: Option<StripDto>) -> Result<(), 
 /// window, logical client coordinates (the UI docks a DOM panel there); for an undocked
 /// one (`screen`), the window's own rect in logical screen coordinates — its settings
 /// view is a window of exactly that size, the frame reparented over its top `hh`.
-pub fn flip_reply(main: &MainArea, rect: (i32, i32, i32, i32), frame: (i32, i32, i32, i32), docked: bool, hh: i32) -> Value {
+pub fn flip_reply(main: &MainArea, rect: (i32, i32, i32, i32), frame: (i32, i32, i32, i32), docked: bool) -> Value {
     if docked {
         json!({ "rect": main.to_logical(rect.0, rect.1, rect.2, rect.3), "view": { "w": main.w, "h": main.h } })
     } else {
         let r = |v: i32| f64::from(v) / main.scale;
-        json!({ "screen": true, "rect": { "x": r(frame.0), "y": r(frame.1), "w": r(frame.2), "h": r(frame.3) }, "hh": r(hh), "view": { "w": main.w, "h": main.h } })
+        let at = |q: (i32, i32, i32, i32)| json!({ "x": r(q.0), "y": r(q.1), "w": r(q.2), "h": r(q.3) });
+        json!({ "screen": true, "rect": at(frame), "body": at(rect), "view": { "w": main.w, "h": main.h } })
     }
 }
 
@@ -195,7 +196,7 @@ pub fn editor_flip(h: &AppHandle, id: u64, flipped: bool) -> Result<Option<Value
         // the settings window the frame slips into — a GTK call, so on the GTK thread
         let host = crate::detach::plugtab_xid(a, id);
         let f = a.state::<Service>().set_flipped(id, flipped, host).ok()??;
-        Some(flip_reply(&main, f.rect, f.frame, f.docked, f.hh))
+        Some(flip_reply(&main, f.rect, f.frame, f.docked))
     })
 }
 
