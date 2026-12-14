@@ -766,6 +766,11 @@ select option { background: var(--bg4); color: var(--fg); }
 .plugtab .tabtools .pwr { width: 14px; height: 14px; flex: none; padding: 0; border: 0; border-radius: 50%; background: var(--green); cursor: pointer; box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 18%, transparent); }
 .plugtab .tabtools .pwr.off { background: var(--line2); box-shadow: none; }
 .plugtab .tabbody { flex: 1; min-height: 0; overflow: auto; }
+/* the parameter list takes the panel's height (FxWindow's PluginBody, chromeless); what
+   else is in the body (the Functions page, the keyboard) keeps its own */
+.plugtab .tabbody { display: flex; flex-direction: column; }
+.plugtab .tabbody > * { flex: none; }
+.plugtab .tabbody .pbody-fill { flex: 1 1 auto; min-height: 180px; box-sizing: border-box; }
 /* the sample window's Length menu button */
 .chip.smplen { height: 24px; gap: 8px; min-width: 92px; justify-content: space-between; color: var(--fg-hi); font-weight: 600; }
 /* the same box, larger, in window headers; compact in Playlist track headers */

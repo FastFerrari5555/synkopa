@@ -1309,7 +1309,7 @@ export function PluginBody(props: { id: Id; plugin?: PluginRef; instrument?: boo
     setListTop(top);
   });
   return (
-    <div style={{ padding: '12px 14px', display: 'flex', 'flex-direction': 'column', gap: '10px' }}>
+    <div class={{ 'pbody-fill': !!props.chromeless }} style={{ padding: '12px 14px', display: 'flex', 'flex-direction': 'column', gap: '10px' }}>
       {/* the badge row: gone in the docked settings panel — its toolbar carries it instead */}
       <Show when={!props.chromeless}>
         <div class="row" style={{ gap: '8px' }}>
@@ -1339,7 +1339,9 @@ export function PluginBody(props: { id: Id; plugin?: PluginRef; instrument?: boo
         )}
       </Show>
       <div ref={el => { listBox = el; }} onScroll={e => setListTop(e.currentTarget.scrollTop)}
-        style={{ 'max-height': PARAM_LIST_H + 'px', overflow: 'auto', 'padding-right': '4px' }}>
+        // a window of its own sizes to the list (a box of its own height); the flipped
+        // plugin window's panel has its size already, and the list takes what is left of it
+        style={props.chromeless ? { flex: '1 1 0', 'min-height': 0, overflow: 'auto', 'padding-right': '4px' } : { 'max-height': PARAM_LIST_H + 'px', overflow: 'auto', 'padding-right': '4px' }}>
         <Show when={shown().length === 0}><span class="note">{t('c.fx.noParams')}</span></Show>
         <div style={{ position: 'relative', height: shown().length * PARAM_ROW_H + 'px' }}>
         <div style={{ position: 'absolute', left: 0, right: 0, top: firstRow() * PARAM_ROW_H + 'px' }}>
