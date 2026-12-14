@@ -68,6 +68,10 @@ pub enum Part {
     /// The settings view's tab: Synkopa's settings for this plugin (lit while the
     /// window is flipped to them).
     Settings,
+    /// Docks the window inside the app's or floats it as its own OS-level window
+    /// (the icon's arrow points southwest docked, northwest undocked; lit while
+    /// undocked). Only where the backend can reparent it (X11 embedded windows).
+    Dock,
     /// Pins the window on top of the app's (a plugin the user tweaks while the
     /// arrangement plays stays in sight).
     Pin,
@@ -175,6 +179,13 @@ pub struct Header {
     /// Whether the window is flipped to Synkopa's settings view: the gear is lit
     /// and the plugin-view icon clicks back (the plugin icon is lit otherwise).
     pub flipped: bool,
+    /// Whether the dock button is drawn (and hit) at all: only where the backend
+    /// can reparent the window between the app's and the root (X11 embedded
+    /// windows — a window that floats either way gains nothing from it).
+    pub dockable: bool,
+    /// Whether the window lives inside the app's (`true`) or as its own OS-level
+    /// window (`false`): the dock button's arrow and lit state.
+    pub docked: bool,
     /// The window's tag: the keyboard button is lit while [`crate::keys::keys_to_plugin`].
     pub tag: u64,
     /// Whether the keyboard button is drawn (and hit) at all ([`KEYS_BUTTON`]).
@@ -223,15 +234,18 @@ impl Header {
         let px = |v: f32| (v * s).round() as i32;
         let bw = px(BUTTON_W);
         let right = width as i32;
-        let mut parts = vec![
-            (Part::Close, right - bw, right),
-            (Part::Settings, right - 2 * bw, right - bw),
-            (Part::Plugin, right - 3 * bw, right - 2 * bw),
-            (Part::Pin, right - 4 * bw, right - 3 * bw),
-        ];
+        // right to left: close, pin, keys, dock, gear, the plugin view — the view
+        // tabs and the dock sit together, the window's own controls outermost
+        let mut side = vec![Part::Close, Part::Pin];
         if self.keys_button {
-            parts.push((Part::Keys, right - 5 * bw, right - 4 * bw));
+            side.push(Part::Keys);
         }
+        if self.dockable {
+            side.push(Part::Dock);
+        }
+        side.extend([Part::Settings, Part::Plugin]);
+        let mut parts: Vec<(Part, i32, i32)> =
+            side.iter().enumerate().map(|(i, &p)| (p, right - (i as i32 + 1) * bw, right - i as i32 * bw)).collect();
         let buttons = parts.iter().map(|p| p.1).min().unwrap_or(right);
         let mut title_end = buttons - px(PAD);
         let mut compact = false;
@@ -527,6 +541,31 @@ fn pin(c: &mut Canvas, cx: f32, cy: f32, s: f32, color: u32) {
     });
 }
 
+/// A window's frame outline with a diagonal arrow: the dock button's glyph. The
+/// arrow points southwest (`docked` — into the app's window) or northwest
+/// (undocked — out on its own).
+fn dock(c: &mut Canvas, cx: f32, cy: f32, s: f32, docked: bool, color: u32) {
+    let (hw, hh, th) = (5.6 * s, 4.4 * s, 0.9 * s);
+    let r = (hw + 1.0).ceil() as i32 + 1;
+    c.shape(cx as i32 - r, cy as i32 - r, cx as i32 + r + 1, cy as i32 + r + 1, color, |x, y| {
+        let (dx, dy) = (x - cx, y - cy);
+        if dx.abs() > hw || dy.abs() > hh {
+            return false;
+        }
+        // the frame's outline (a window of its own)
+        if dx.abs() >= hw - th || dy.abs() >= hh - th {
+            return true;
+        }
+        // the arrow inside it, mirrored vertically for northwest
+        let (ax, ay) = (dx, if docked { dy } else { -dy });
+        // the shaft: the anti-diagonal from the centre toward the corner
+        let shaft = (ax + ay).abs() <= 0.65 * s && ax >= -3.0 * s && ax <= -0.4 * s;
+        // the head: an L at the arrow's tip (its corner is the pointing corner)
+        let head = (ax + 3.0 * s).abs() <= 0.55 * s && ay >= 0.9 * s || (ay - 3.0 * s).abs() <= 0.55 * s && ax <= -0.9 * s;
+        shaft || head
+    });
+}
+
 /// A computer keyboard: an outlined body, two rows of keys and a space bar (the keyboard
 /// button's glyph).
 fn keyboard(c: &mut Canvas, cx: f32, cy: f32, s: f32, color: u32) {
@@ -608,15 +647,20 @@ impl Header {
                     }
                     cross(canvas, cx, mid, icon_s, plain);
                 }
-                // the view tabs: the gear is lit while the window is flipped to
-                // Synkopa's settings; the plugin icon clicks back then
+                // the view tabs: the active view's icon is lit — the plugin icon on the
+                // plugin view, the gear while flipped to Synkopa's settings
                 Part::Plugin => {
                     button_bg(canvas);
-                    play(canvas, cx, mid, icon_s, plain);
+                    play(canvas, cx, mid, icon_s, if self.flipped { plain } else { ACCENT });
                 }
                 Part::Settings => {
                     button_bg(canvas);
                     gear(canvas, cx, mid, icon_s, if self.flipped { ACCENT } else { plain });
+                }
+                // lit while the window floats on its own (undocked)
+                Part::Dock => {
+                    button_bg(canvas);
+                    dock(canvas, cx, mid, icon_s, self.docked, if self.docked { plain } else { ACCENT });
                 }
                 // lit while the window is pinned on top of the app's
                 Part::Pin => {
@@ -716,26 +760,41 @@ pub(crate) mod tests {
         assert_eq!(hit(400, 5, 5, 1.0, false), Some(Part::Drag));
         assert_eq!(hit(400, 399, 5, 1.0, false), Some(Part::Close));
         assert_eq!(hit(400, 362, 5, 1.0, false), Some(Part::Close));
-        assert_eq!(hit(400, 361, 5, 1.0, false), Some(Part::Settings));
-        assert_eq!(hit(400, 324, 41, 1.0, false), Some(Part::Settings));
-        assert_eq!(hit(400, 323, 5, 1.0, false), Some(Part::Plugin));
-        assert_eq!(hit(400, 286, 5, 1.0, false), Some(Part::Plugin));
-        assert_eq!(hit(400, 285, 5, 1.0, false), Some(Part::Pin));
-        assert_eq!(hit(400, 248, 5, 1.0, false), Some(Part::Pin));
+        assert_eq!(hit(400, 361, 5, 1.0, false), Some(Part::Pin));
+        assert_eq!(hit(400, 324, 41, 1.0, false), Some(Part::Pin));
+        assert_eq!(hit(400, 323, 5, 1.0, false), Some(Part::Settings));
+        assert_eq!(hit(400, 286, 5, 1.0, false), Some(Part::Settings));
+        assert_eq!(hit(400, 285, 5, 1.0, false), Some(Part::Plugin));
+        assert_eq!(hit(400, 248, 5, 1.0, false), Some(Part::Plugin));
         assert_eq!(hit(400, 247, 5, 1.0, false), Some(Part::Drag));
         assert_eq!(hit(400, 5, 42, 1.0, false), None, "below the header is the plugin");
-        assert_eq!(hit(800, 723, 10, 2.0, false), Some(Part::Settings));
-        assert_eq!(hit(800, 647, 10, 2.0, false), Some(Part::Plugin));
+        assert_eq!(hit(800, 723, 10, 2.0, false), Some(Part::Pin));
+        assert_eq!(hit(800, 647, 10, 2.0, false), Some(Part::Settings));
+    }
+
+    #[test]
+    fn the_dock_button_sits_between_the_gear_and_the_pin() {
+        let header = Header { dockable: true, ..Header::default() };
+        let l = header.layout(400, 1.0);
+        let bw = BUTTON_W as i32;
+        assert_eq!(l.span(Part::Dock), Some((400 - 3 * bw, 400 - 2 * bw)));
+        assert_eq!(l.span(Part::Settings), Some((400 - 4 * bw, 400 - 3 * bw)), "the gear follows the view tab");
+        assert_eq!(l.span(Part::Plugin), Some((400 - 5 * bw, 400 - 4 * bw)));
+        assert_eq!(l.span(Part::Pin), Some((400 - 2 * bw, 400 - bw)));
+        assert_eq!(header.hit(400, 400 - 3 * bw + 5, 5, 1.0), Some(Part::Dock));
+        // without a backend that can reparent it there is no dock button at all
+        assert_eq!(header.layout(400, 1.0).span(Part::Dock), Some((400 - 3 * bw, 400 - 2 * bw)));
+        assert_eq!(Header::default().layout(400, 1.0).span(Part::Dock), None);
     }
 
     #[test]
     fn the_keyboard_button_sits_left_of_the_pin_where_keys_are_routed() {
-        assert_eq!(hit(400, 247, 5, 1.0, true), Some(Part::Keys));
-        assert_eq!(hit(400, 210, 5, 1.0, true), Some(Part::Keys));
-        assert_eq!(hit(400, 209, 5, 1.0, true), Some(Part::Drag));
-        assert_eq!(hit(400, 285, 5, 1.0, true), Some(Part::Pin));
-        assert_eq!(hit(400, 286, 5, 1.0, true), Some(Part::Plugin), "the view tab sits left of the gear");
-        assert_eq!(hit(800, 571, 10, 2.0, true), Some(Part::Pin));
+        assert_eq!(hit(400, 323, 5, 1.0, true), Some(Part::Keys));
+        assert_eq!(hit(400, 286, 5, 1.0, true), Some(Part::Keys));
+        assert_eq!(hit(400, 285, 5, 1.0, true), Some(Part::Settings));
+        assert_eq!(hit(400, 361, 5, 1.0, true), Some(Part::Pin));
+        assert_eq!(hit(400, 247, 5, 1.0, true), Some(Part::Plugin), "the view tab sits left of the gear");
+        assert_eq!(hit(800, 650, 10, 2.0, true), Some(Part::Pin));
     }
 
     #[test]
@@ -750,11 +809,11 @@ pub(crate) mod tests {
             px
         };
         let bw = BUTTON_W as u32;
-        let lit = |px: &[u32]| (0..h).flat_map(|y| (w - 5 * bw..w - 4 * bw).map(move |x| (y * w + x) as usize)).any(|i| px[i] == ACCENT);
+        let lit = |px: &[u32]| (0..h).flat_map(|y| (w - 3 * bw..w - 2 * bw).map(move |x| (y * w + x) as usize)).any(|i| px[i] == ACCENT);
         crate::keys::set_keys_to_plugin(tag, false);
         let off = draw();
         assert!(
-            (0..h).flat_map(|y| (w - 5 * bw..w - 4 * bw).map(move |x| (y * w + x) as usize)).any(|i| off[i] != BG),
+            (0..h).flat_map(|y| (w - 3 * bw..w - 2 * bw).map(move |x| (y * w + x) as usize)).any(|i| off[i] != BG),
             "the keyboard is drawn"
         );
         assert!(!lit(&off), "off: not lit");
@@ -785,18 +844,23 @@ pub(crate) mod tests {
         let region =
             |x0: u32, x1: u32| (0..h).flat_map(|y| (x0..x1).map(move |x| (x, y))).filter(|&(x, y)| px[(y * w + x) as usize] != BG).count();
         assert!(region(10, 80) > 40, "the title is drawn");
-        assert!(region(w - 2 * bw, w - bw) > 100, "the hovered gear button is highlighted");
-        assert!(region(w - 3 * bw, w - 2 * bw) > 10, "the pin is drawn");
+        assert!(region(w - 3 * bw, w - 2 * bw) > 100, "the hovered gear button is highlighted");
+        assert!(region(w - 2 * bw, w - bw) > 10, "the pin is drawn");
         assert!(px.contains(&ACCENT), "the pinned pin is lit in the accent colour");
         assert!(region(w - bw, w) > 10, "the close cross is drawn");
         assert_eq!(px[((h - 1) * w + 5) as usize], RULE, "a rule under the header");
         assert!(px.iter().all(|p| p >> 24 == 0), "no alpha byte: Win32 and X11 read 0x00RRGGBB");
-        // unpinned, nothing is lit
+        // unpinned: the plugin view's icon is lit — the only accent left
         let mut px2 = vec![BG; (w * h) as usize];
         header.pinned = false;
         header.hover = None;
         header.render(&mut Canvas { px: &mut px2, width: w, height: h }, s);
-        assert!(!px2.contains(&ACCENT), "an unpinned window has no accent in its header");
+        assert!(
+            (0..h)
+                .flat_map(|y| (0..w).map(move |x| (y * w + x) as usize))
+                .all(|i| px2[i] != ACCENT || (w - 4 * bw..w - 3 * bw).contains(&(i as u32 % w))),
+            "an unpinned window's only accent is the lit plugin icon"
+        );
     }
 
     pub(crate) fn channel_strip() -> Strip {
@@ -815,16 +879,16 @@ pub(crate) mod tests {
         let header = Header { title: "Vitalium".into(), keys_button: false, strip: Some(channel_strip()), ..Header::default() };
         let l = header.layout(600, 1.0);
         assert!(!l.compact);
-        let (led, pan, vol, ins, pin) = (
+        let (led, pan, vol, ins, plugin) = (
             l.span(Part::Led).unwrap(),
             l.span(Part::Knob(Ctl::Pan)).unwrap(),
             l.span(Part::Knob(Ctl::Vol)).unwrap(),
             l.span(Part::Insert).unwrap(),
-            l.span(Part::Pin).unwrap(),
+            l.span(Part::Plugin).unwrap(),
         );
         // left to right: LED, pan, volume, mixer box, then the window's buttons
-        assert!(led.1 <= pan.0 && pan.1 <= vol.0 && vol.1 <= ins.0 && ins.1 < pin.0, "{l:?}");
-        assert_eq!(pin.0 - ins.1, 12, "a gap before the buttons");
+        assert!(led.1 <= pan.0 && pan.1 <= vol.0 && vol.1 <= ins.0 && ins.1 < plugin.0, "{l:?}");
+        assert_eq!(plugin.0 - ins.1, 12, "a gap before the buttons");
         assert_eq!((led.1 - led.0, pan.1 - pan.0, vol.1 - vol.0), (20, 88, 88));
         assert!(ins.1 - ins.0 >= 34);
         assert!(l.title_end <= led.0 - 12, "the title stops before the strip");
@@ -867,7 +931,7 @@ pub(crate) mod tests {
         let l = header.layout(400, 1.0);
         assert_eq!(l.parts.iter().filter(|p| p.0.is_strip()).count(), 1);
         let mix = l.span(Part::Knob(Ctl::Mix)).unwrap();
-        assert_eq!(mix.1, l.span(Part::Pin).unwrap().0 - 12);
+        assert_eq!(mix.1, l.span(Part::Plugin).unwrap().0 - 12);
         assert_eq!(header.hit(400, mix.0 + 5, 10, 1.0), Some(Part::Knob(Ctl::Mix)));
     }
 

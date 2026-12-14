@@ -42,7 +42,7 @@ use x11rb::connection::{Connection, RequestConnection};
 use x11rb::properties::WmSizeHints;
 use x11rb::protocol::xproto::{
     AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask, ImageFormat, ImageOrder,
-    InputFocus, KeyButMask, PropMode, StackMode, Window as XWindow, WindowClass,
+    InputFocus, KeyButMask, MapState, PropMode, StackMode, Window as XWindow, WindowClass,
 };
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
@@ -112,10 +112,14 @@ struct Win {
     border: Cell<u32>,
     /// The plugin's own window inside `embed`, once it appeared.
     client: Cell<XWindow>,
-    /// `parent` the frame is a child of: the app's window when the plugin is
-    /// embedded inside it (`embedded`), else the root window (a floating window).
+    /// `parent` the frame docks into: the app's window when the plugin is
+    /// embedded (`embedded`), else the root window — then it floats either way.
     parent: XWindow,
     embedded: bool,
+    /// Whether the frame currently lives inside the app's window: an embedded
+    /// window can undock (reparent to the root as an undecorated top level) and
+    /// dock back; a floating window never docks.
+    docked: Cell<bool>,
     /// Flipped to Synkopa's settings view: the frame is collapsed to its header,
     /// `embed` and the borders are unmapped, and `saved` holds the full size.
     flipped: Cell<bool>,
@@ -458,10 +462,15 @@ fn make_window(
         client: Cell::new(x11rb::NONE),
         parent,
         embedded,
+        docked: Cell::new(embedded),
         flipped: Cell::new(false),
         saved: Cell::new((fw, fh)),
     });
     w.state.embed.set(embed as isize);
+    // the dock button exists where the window can leave the app's (embedded only)
+    if embedded {
+        w.state.header.borrow_mut().dockable = true;
+    }
     set_size_hints(c, &w, Some(size));
     layout(c, &w);
     c.windows.borrow_mut().insert(frame, w);
@@ -488,7 +497,7 @@ pub(crate) fn show_window(frame: isize) {
         let x = &c.conn;
         let _ = x.map_window(w.frame);
         let _ = x.configure_window(w.frame, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
-        if !w.embedded {
+        if !w.docked.get() {
             // ask the window manager to bring it forward and give it focus (source: application)
             let msg = ClientMessageEvent::new(32, w.frame, c.atoms._NET_ACTIVE_WINDOW, [1, CURRENT_TIME, 0, 0, 0]);
             let _ = x.send_event(false, c.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, msg);
@@ -509,7 +518,7 @@ pub(crate) fn hide_window(frame: isize) {
 pub(crate) fn move_window(frame: isize, x: i32, y: i32) {
     with_win(frame, |c, w| {
         // a child's coordinates are its parent's: translate the screen point
-        let (x, y) = if w.embedded {
+        let (x, y) = if w.docked.get() {
             c.conn
                 .translate_coordinates(c.root, w.parent, x as i16, y as i16)
                 .ok()
@@ -536,41 +545,118 @@ fn body_rect(c: &Conn, w: &Win) -> Option<(i32, i32, i32, i32)> {
 /// its header while the app's panel covers the plugin's place — the header's
 /// gear lights and its plugin icon clicks back. Only embedded windows flip (a
 /// floating window can dock nothing); answers where the panel goes.
+/// Collapse the window to its header (`true`) or restore its plugin area
+/// (`false`) — `set_flipped`'s heart, shared with the dock's unflip.
+fn flip(c: &Rc<Conn>, w: &Rc<Win>, on: bool) {
+    let x = &c.conn;
+    let hh = header_height(c);
+    w.flipped.set(on);
+    w.state.header.borrow_mut().flipped = on;
+    if on {
+        w.saved.set(w.size.get());
+        let _ = x.unmap_window(w.embed);
+        for b in &w.borders {
+            let _ = x.unmap_window(*b);
+        }
+        let (fw, _) = w.size.get();
+        let _ = x.configure_window(w.frame, &ConfigureWindowAux::new().height(hh));
+        w.size.set((fw, hh));
+    } else {
+        let (fw, sh) = (w.size.get().0, w.saved.get().1);
+        let _ = x.configure_window(w.frame, &ConfigureWindowAux::new().height(sh));
+        w.size.set((fw, sh));
+        layout(c, w);
+        let _ = x.map_window(w.embed);
+        for b in &w.borders {
+            let _ = x.map_window(*b);
+        }
+    }
+    paint(c, w);
+    let _ = x.flush();
+}
+
 pub(crate) fn set_flipped(frame: isize, on: bool) -> Option<(i32, i32, i32, i32)> {
     with_win(frame, |c, w| {
-        if !w.embedded {
+        if !w.embedded || !w.docked.get() {
             return None;
         }
         if w.flipped.get() != on {
-            let x = &c.conn;
-            let hh = header_height(c);
-            w.flipped.set(on);
-            w.state.header.borrow_mut().flipped = on;
-            if on {
-                w.saved.set(w.size.get());
-                let _ = x.unmap_window(w.embed);
-                for b in &w.borders {
-                    let _ = x.unmap_window(*b);
-                }
-                let (fw, _) = w.size.get();
-                let _ = x.configure_window(w.frame, &ConfigureWindowAux::new().height(hh));
-                w.size.set((fw, hh));
-            } else {
-                let (fw, sh) = (w.size.get().0, w.saved.get().1);
-                let _ = x.configure_window(w.frame, &ConfigureWindowAux::new().height(sh));
-                w.size.set((fw, sh));
-                layout(c, w);
-                let _ = x.map_window(w.embed);
-                for b in &w.borders {
-                    let _ = x.map_window(*b);
-                }
-            }
-            paint(c, w);
-            let _ = x.flush();
+            flip(c, w, on);
         }
         body_rect(c, w)
     })
     .flatten()
+}
+
+/// The properties a window manager reads when it manages the window: set on
+/// undock (the WM adopts it with its name, delete protocol and no decorations —
+/// Synkopa's header is the title bar), dropped on dock (a child has no manager).
+fn float_props(c: &Conn, w: &Win, set: bool) {
+    let x = &c.conn;
+    let a = &c.atoms;
+    if !set {
+        for p in [a._NET_WM_NAME, a.WM_PROTOCOLS, a._NET_WM_PID, a._NET_WM_WINDOW_TYPE, a._MOTIF_WM_HINTS, a.WM_TRANSIENT_FOR] {
+            let _ = x.delete_property(w.frame, p);
+        }
+        return;
+    }
+    let title = w.state.header.borrow().title.as_bytes().to_vec();
+    let _ = x.change_property8(PropMode::REPLACE, w.frame, a._NET_WM_NAME, a.UTF8_STRING, &title);
+    let _ = x.change_property32(PropMode::REPLACE, w.frame, a.WM_PROTOCOLS, AtomEnum::ATOM, &[a.WM_DELETE_WINDOW]);
+    let _ = x.change_property32(PropMode::REPLACE, w.frame, a._NET_WM_PID, AtomEnum::CARDINAL, &[std::process::id()]);
+    let _ = x.change_property32(PropMode::REPLACE, w.frame, a._NET_WM_WINDOW_TYPE, AtomEnum::ATOM, &[a._NET_WM_WINDOW_TYPE_NORMAL]);
+    // no WM decorations: Synkopa's header is the title bar (flags = decorations, decorations = none)
+    let _ = x.change_property32(PropMode::REPLACE, w.frame, a._MOTIF_WM_HINTS, a._MOTIF_WM_HINTS, &[2, 0, 0, 0, 0]);
+    // above the app window and minimised with it (`parent` is the app's window)
+    let _ = x.change_property32(PropMode::REPLACE, w.frame, a.WM_TRANSIENT_FOR, AtomEnum::WINDOW, &[w.parent]);
+}
+
+/// Move the frame between the app's window (`docked`) and the root (undocked —
+/// its own undecorated top level, WM-managed: moves, snaps and resizes through it).
+/// A flipped window restores first: its settings panel cannot dock to a window
+/// the app's doesn't contain — reported like its plugin-view icon clicked.
+fn dock_to(c: &Rc<Conn>, w: &Rc<Win>, docked: bool) {
+    if !w.embedded || w.docked.get() == docked {
+        return;
+    }
+    let x = &c.conn;
+    if w.flipped.get() {
+        flip(c, w, false);
+        crate::service::plugin_view_requested(w.state.tag);
+    }
+    let parent = if docked { w.parent } else { c.root };
+    let Some(at) = x.translate_coordinates(w.frame, parent, 0, 0).ok().and_then(|t| t.reply().ok()) else { return };
+    let mapped =
+        x.get_window_attributes(w.frame).ok().and_then(|r| r.reply().ok()).map(|a| a.map_state == MapState::VIEWABLE).unwrap_or(true);
+    float_props(c, w, !docked);
+    let _ = x.reparent_window(w.frame, parent, at.dst_x, at.dst_y);
+    if mapped {
+        let _ = x.map_window(w.frame);
+    }
+    w.docked.set(docked);
+    let _ = x.flush();
+}
+
+/// Dock the window inside the app's (`true`) or float it on its own (`false`):
+/// the header's dock icon follows. `None`: the window cannot dock — only an
+/// embedded window has somewhere to dock to.
+pub(crate) fn set_docked(frame: isize, docked: bool) -> Option<bool> {
+    with_win(frame, |c, w| {
+        if !w.embedded {
+            return None;
+        }
+        w.state.set_docked_state(docked);
+        dock_to(c, w, docked);
+        paint(c, w);
+        Some(w.docked.get())
+    })
+    .flatten()
+}
+
+/// The click's half: apply what the header's dock icon now says.
+fn apply_dock(c: &Rc<Conn>, w: &Rc<Win>) {
+    dock_to(c, w, w.state.docked());
+    paint(c, w);
 }
 
 /// The window on the screen: (x, y, width, height).
@@ -620,7 +706,7 @@ fn apply_pin(c: &Rc<Conn>, w: &Rc<Win>) {
 /// there is no window manager — it simply lands on top of its siblings (`set`) or back
 /// at the bottom.
 fn send_above(c: &Conn, w: &Win, set: bool) {
-    if w.embedded {
+    if w.docked.get() {
         let _ =
             c.conn.configure_window(w.frame, &ConfigureWindowAux::new().stack_mode(if set { StackMode::ABOVE } else { StackMode::BELOW }));
         let _ = c.conn.flush();
@@ -980,8 +1066,8 @@ fn dispatch(c: &Rc<Conn>, event: Event) {
                 None => (x, y),
             };
             if let Some(edge) = resize_edge(&w, border, fx, fy) {
-                // no window manager inside the app's: an embedded window resizes itself
-                if w.embedded {
+                // no window manager inside the app's: a docked window resizes itself
+                if w.docked.get() {
                     start_drag(c, &w, e.root_x, e.root_y, edge);
                 } else {
                     wm_drag(c, &w, e.root_x, e.root_y, edge);
@@ -991,14 +1077,15 @@ fn dispatch(c: &Rc<Conn>, event: Event) {
             if e.event != w.header {
                 return;
             }
-            // an embedded window is its own top level: a click raises and focuses it
-            if w.embedded {
+            // a docked window is its own top level inside the app's: a click raises and
+            // focuses it (a floating one: the window manager answers its own click)
+            if w.docked.get() {
                 let _ = c.conn.configure_window(w.frame, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
                 let _ = c.conn.set_input_focus(InputFocus::PARENT, w.frame, CURRENT_TIME);
             }
             // the press's implicit grab keeps the pointer for a knob or box drag
             match w.state.pointer_down(w.size.get().0, x, y, scale_of(c.dpi.get()), Button::Left, mods_of(e.state)) {
-                PressAction::Move if w.embedded => start_drag(c, &w, e.root_x, e.root_y, MOVE),
+                PressAction::Move if w.docked.get() => start_drag(c, &w, e.root_x, e.root_y, MOVE),
                 PressAction::Move => wm_drag(c, &w, e.root_x, e.root_y, MOVE),
                 PressAction::Capture | PressAction::None => paint(c, &w),
             }
@@ -1012,6 +1099,9 @@ fn dispatch(c: &Rc<Conn>, event: Event) {
             paint(c, &w);
             if clicked == Some(Part::Pin) {
                 apply_pin(c, &w);
+            }
+            if clicked == Some(Part::Dock) {
+                apply_dock(c, &w);
             }
         }
         Event::MotionNotify(e) => {

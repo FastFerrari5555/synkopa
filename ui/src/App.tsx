@@ -25,7 +25,7 @@ import { hideMixer, leaveMixView, mixFront, toggleMixer } from './state/mixView'
 import { detachedWindows } from './state/detach';
 import { WindowBoundary } from './ui/PanelBoundary';
 import { chanById, routeSelectedChannels } from './state/pattern';
-import { reportKeys, reportPin } from './state/pluginWindows';
+import { reportDock, reportKeys, reportPin } from './state/pluginWindows';
 import { flipToSettings, onPluginChan, onPluginMove, onPluginView, startHeaderSync } from './state/pluginHeader';
 import { PluginTabs } from './views/PluginTab';
 import { playlistZoom } from './views/Playlist';
@@ -370,6 +370,9 @@ export function App() {
     // the pin in a plugin window's header: remember the choice for its next window
     const offPin = be().on('plugin-pin', ({ id, pinned }) => reportPin(id, pinned));
     onCleanup(() => void offPin.then(off => off()));
+    // the dock button in a plugin window's header (inside the app's window or floating): remembered per plugin
+    const offDock = be().on('plugin-dock', ({ id, docked }) => reportDock(id, docked));
+    onCleanup(() => void offDock.then(off => off()));
     // the keyboard button in a plugin window's header (FL's typing keyboard priority): remembered per plugin
     const offKeys = be().on('plugin-keys', ({ id, toPlugin }) => reportKeys(id, toPlugin));
     onCleanup(() => void offKeys.then(off => off()));

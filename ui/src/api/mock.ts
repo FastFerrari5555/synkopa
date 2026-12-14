@@ -3997,7 +3997,7 @@ export class MockBackend implements Backend {
     return ch?.kind === 'plugin' && !this.fxErrors()[id] ? ch.plugin : undefined;
   }
   /** Like the engine: a plugin's own window under Synkopa's header (`label`), pinned on top when `pinned`; WAVE Demo Synth has none (plugins.rs `NO_EDITOR`). */
-  async pluginEditor(fxId: Id, open: boolean, label?: { title: string; subtitle: string }, pinned?: boolean, keysToPlugin?: boolean) {
+  async pluginEditor(fxId: Id, open: boolean, label?: { title: string; subtitle: string }, pinned?: boolean, keysToPlugin?: boolean, docked?: boolean) {
     const pl = this.hosted(fxId);
     if (!pl) throw new Error(`${fxId} is not a loaded plugin effect or instrument`);
     if (open && /demo synth/i.test(pl.name)) throw new Error(ERR_NO_EDITOR + ' this plugin has no window of its own; its parameters are listed below');
@@ -4005,6 +4005,7 @@ export class MockBackend implements Backend {
       if (!this.editors.has(fxId)) this.editorKeys.set(fxId, !!keysToPlugin);
       this.editors.set(fxId, label ?? { title: '', subtitle: '' });
       this.editorPins.set(fxId, !!pinned);
+      this.editorDocks.set(fxId, docked ?? true);
     } else this.closeEditorWindow(fxId);
     // like the real window: opening (or bringing forward) shows a hidden one
     if (open) this.editorHidden.delete(fxId);
@@ -4080,6 +4081,7 @@ export class MockBackend implements Backend {
   private pluginKeysHeld = new Map<string, Id>();
   private editors = new Map<Id, { title: string; subtitle: string }>();
   private editorPins = new Map<Id, boolean>();
+  private editorDocks = new Map<Id, boolean>();
   async pluginEditorOpen(fxId: Id) { return this.editors.has(fxId); }
   /** Like the engine: the mock's sessions always exit cleanly, so nobody is ever a suspect. */
   async pluginCrashSuspects(): Promise<PluginCrashSuspect[]> { return []; }
@@ -4124,12 +4126,18 @@ export class MockBackend implements Backend {
     this.editors.delete(fxId);
     this.editorPins.delete(fxId);
     this.editorKeys.delete(fxId);
+    this.editorDocks.delete(fxId);
     this.editorHidden.delete(fxId);
   }
   /** Test hook: the gear in a plugin window's header. */
   pressEditorSettings(fxId: Id) { this.emit('plugin-settings', { id: fxId }); }
+  /** Test hook: the plugin-view icon in a plugin window's header (back from the settings view). */
+  pressEditorView(fxId: Id) { this.emit('plugin-view', { id: fxId }); }
   /** Test hook: the pin in a plugin window's header (toggles, like the real header). */
   pressEditorPin(fxId: Id) { const pinned = !this.editorPins.get(fxId); this.editorPins.set(fxId, pinned); this.emit('plugin-pin', { id: fxId, pinned }); }
+  /** Test hook: the dock button in a plugin window's header (toggles, like the real header). */
+  pressEditorDock(fxId: Id) { const docked = !(this.editorDocks.get(fxId) ?? true); this.editorDocks.set(fxId, docked); this.emit('plugin-dock', { id: fxId, docked }); }
+  editorDocked(fxId: Id) { return this.editorDocks.get(fxId); }
   async pluginState(fxId: Id): Promise<string> {
     if (!this.hosted(fxId)) throw new Error(`${fxId} is not a loaded plugin effect or instrument`);
     // the mock's "state" is its parameter values

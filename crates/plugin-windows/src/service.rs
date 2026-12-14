@@ -245,6 +245,9 @@ impl WindowOptions {
             pressed: None,
             pinned: false,
             flipped: false,
+            // the backend raises `dockable` where it can reparent the window
+            dockable: false,
+            docked: true,
             tag: self.tag,
             keys_button: crate::header::KEYS_BUTTON,
             // what the app last said for this tag (a reopened window shows it at once)
@@ -265,6 +268,7 @@ thread_local! {
     static SETTINGS: std::cell::RefCell<Option<SettingsHandler>> = const { std::cell::RefCell::new(None) };
     static PLUGIN_VIEW: std::cell::RefCell<Option<SettingsHandler>> = const { std::cell::RefCell::new(None) };
     static PINNED: std::cell::RefCell<Option<PinnedHandler>> = const { std::cell::RefCell::new(None) };
+    static DOCKED: std::cell::RefCell<Option<PinnedHandler>> = const { std::cell::RefCell::new(None) };
     static CHAN: std::cell::RefCell<Option<ChanHandler>> = const { std::cell::RefCell::new(None) };
     static MOVED: std::cell::RefCell<Option<MovedHandler>> = const { std::cell::RefCell::new(None) };
     /// The strip the app last gave each tag ([`Service::set_strip`]).
@@ -378,6 +382,17 @@ pub(crate) fn settings_requested(tag: u64) {
 /// What the header's pin calls, with the window's tag and the new state.
 type PinnedHandler = Rc<dyn Fn(u64, bool)>;
 
+/// The header's dock button was clicked on the window tagged `tag`, now `docked`
+/// (inside the app's window, or on its own). UI thread (called by backends).
+#[cfg_attr(not(any(windows, target_os = "linux", target_os = "macos")), allow(dead_code))]
+pub(crate) fn dock_requested(tag: u64, docked: bool) {
+    let handler = DOCKED.with(|h| h.borrow().clone());
+    match handler {
+        Some(handler) => handler(tag, docked),
+        None => log::debug!("plugin window {tag:#x}: dock set to {docked}, but nobody listens"),
+    }
+}
+
 /// The header's plugin-view icon was clicked on the window tagged `tag` (back to the
 /// plugin from the settings view). UI thread (called by backends).
 #[cfg_attr(not(any(windows, target_os = "linux", target_os = "macos")), allow(dead_code))]
@@ -481,6 +496,13 @@ impl Service {
         PINNED.with(|h| *h.borrow_mut() = Some(handler));
     }
 
+    /// What a click on a header's dock button does: called on the UI thread with the
+    /// window's [`WindowOptions::tag`] and the new docked state (the window has already
+    /// applied it). Call on the UI thread.
+    pub fn set_dock_handler(&self, handler: Rc<dyn Fn(u64, bool)>) {
+        DOCKED.with(|h| *h.borrow_mut() = Some(handler));
+    }
+
     /// What a click on a header's plugin-view icon does (the settings view's way back to
     /// the plugin): called on the UI thread with the window's [`WindowOptions::tag`].
     /// Call on the UI thread.
@@ -575,6 +597,15 @@ impl Service {
         self.check_thread()?;
         let rect = self.windows_tagged(tag).into_iter().find_map(|h| backend::set_flipped(h, flipped));
         Ok(rect)
+    }
+
+    /// Dock the window tagged `tag` inside the app's (`true`) or float it as its own
+    /// undecorated OS-level window, Synkopa's header still its title bar (`false`).
+    /// `Ok(None)`: the window cannot dock (not embedded or not open — the header then
+    /// shows no dock button). UI thread.
+    pub fn set_docked(&self, tag: u64, docked: bool) -> Result<Option<bool>, WindowError> {
+        self.check_thread()?;
+        Ok(self.windows_tagged(tag).into_iter().find_map(|h| backend::set_docked(h, docked)))
     }
 
     /// The thread this service (and every window it opens) belongs to.
@@ -896,6 +927,14 @@ impl WindowState {
                 };
                 pinned_requested(self.tag, pinned);
             }
+            Part::Dock => {
+                let docked = {
+                    let mut h = self.header.borrow_mut();
+                    h.docked = !h.docked;
+                    h.docked
+                };
+                dock_requested(self.tag, docked);
+            }
             Part::Keys => {
                 crate::keys::toggle_to_plugin(self.tag);
             }
@@ -956,7 +995,7 @@ impl WindowState {
                 self.set_header_state(Some(part), Some(part));
                 PressAction::Capture
             }
-            (Part::Plugin | Part::Settings | Part::Pin | Part::Keys | Part::Close, Button::Left) => {
+            (Part::Plugin | Part::Settings | Part::Dock | Part::Pin | Part::Keys | Part::Close, Button::Left) => {
                 self.set_header_state(Some(part), Some(part));
                 PressAction::Capture
             }
@@ -1085,6 +1124,12 @@ impl WindowState {
         self.press.get().is_some()
     }
 
+    /// The docked state the header shows right now.
+    #[cfg_attr(not(any(windows, target_os = "linux", target_os = "macos")), allow(dead_code))]
+    pub(crate) fn docked(&self) -> bool {
+        self.header.borrow().docked
+    }
+
     /// The pinned state the header shows right now.
     #[cfg_attr(not(any(windows, target_os = "linux", target_os = "macos")), allow(dead_code))]
     pub(crate) fn pinned(&self) -> bool {
@@ -1094,6 +1139,12 @@ impl WindowState {
     /// Pin or unpin the window on top of the app's (the header's pin follows). UI thread.
     pub(crate) fn set_pinned_state(&self, pinned: bool) {
         self.header.borrow_mut().pinned = pinned;
+    }
+
+    /// Dock or undock the window (the header's dock icon follows). UI thread.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn set_docked_state(&self, docked: bool) {
+        self.header.borrow_mut().docked = docked;
     }
 
     /// Set the hovered / pressed button; `true` when that changed the picture.

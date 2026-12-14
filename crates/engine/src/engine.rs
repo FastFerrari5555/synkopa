@@ -121,6 +121,8 @@ pub trait PluginFactory: Send + Sync {
 pub struct IsoStats {
     /// Blocks a remote worker answered too late (silence went out instead).
     pub late: u32,
+    /// Realtime messages (notes, CCs) dropped with a worker's ring full.
+    pub dropped: u32,
     /// Worker process deaths.
     pub died: u32,
     /// Workers that came back with the last saved state.

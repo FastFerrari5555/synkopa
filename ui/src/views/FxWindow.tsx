@@ -1229,7 +1229,7 @@ const paramTitle = (p: PluginParam) =>
  * (every format). `id` is the effect's id, or with `instrument` a plugin-instrument channel's (its parameters are
  * automated as `pluginInst` targets, and a plugin that did not load leaves the channel silent rather than passing audio through).
  */
-export function PluginBody(props: { id: Id; plugin?: PluginRef; instrument?: boolean }) {
+export function PluginBody(props: { id: Id; plugin?: PluginRef; instrument?: boolean; chromeless?: boolean }) {
   const [params, setParams] = createSignal<PluginParam[]>([]);
   const [err, setErr] = createSignal<string | null>(null);
   const [guiErr, setGuiErr] = createSignal<string | null>(null);
@@ -1275,16 +1275,19 @@ export function PluginBody(props: { id: Id; plugin?: PluginRef; instrument?: boo
   const shown = () => { const s = q().toLowerCase(); return params().filter(p => !s || p.name.toLowerCase().includes(s) || (p.symbol ?? '').toLowerCase().includes(s)); };
   return (
     <div style={{ padding: '12px 14px', display: 'flex', 'flex-direction': 'column', gap: '10px' }}>
-      <div class="row" style={{ gap: '8px' }}>
-        {/* a plugin that is not loaded has no window to show: the reason is below */}
-        <Show when={editors() && !loadErr()} fallback={<Show when={!loadErr()}><span class="note" style={{ flex: 'none' }} title={editorsWhy() ?? t('c.fx.guiNone')}>{t('c.fx.guiNoneShort')}</span></Show>}>
-          <Show when={!noEd()} fallback={<span class="note" style={{ flex: 'none' }} title={t('c.fx.guiNoWindowTip')}>{t('c.fx.guiNoWindow')}</span>}>
-            <button class="smallbtn primary" style={{ height: '26px', padding: '0 12px' }} onClick={toggleGui}>{editorOpen(props.id) && !isFlipped(props.id) ? t('c.fx.guiClose') : t('c.fx.guiOpen')}</button>
+      {/* the badge row: gone in the docked settings panel — its toolbar carries it instead */}
+      <Show when={!props.chromeless}>
+        <div class="row" style={{ gap: '8px' }}>
+          {/* a plugin that is not loaded has no window to show: the reason is below */}
+          <Show when={editors() && !loadErr()} fallback={<Show when={!loadErr()}><span class="note" style={{ flex: 'none' }} title={editorsWhy() ?? t('c.fx.guiNone')}>{t('c.fx.guiNoneShort')}</span></Show>}>
+            <Show when={!noEd()} fallback={<span class="note" style={{ flex: 'none' }} title={t('c.fx.guiNoWindowTip')}>{t('c.fx.guiNoWindow')}</span>}>
+              <button class="smallbtn primary" style={{ height: '26px', padding: '0 12px' }} onClick={toggleGui}>{editorOpen(props.id) && !isFlipped(props.id) ? t('c.fx.guiClose') : t('c.fx.guiOpen')}</button>
+            </Show>
           </Show>
-        </Show>
-        <span class="fxp-badge" style={{ flex: 'none' }}>{label()}</span>
-        <span class="note ell" style={{ flex: 1 }} title={props.plugin?.cid}>{[props.plugin?.vendor, props.plugin?.path || props.plugin?.cid].filter(Boolean).join(' · ')}</span>
-      </div>
+          <span class="fxp-badge" style={{ flex: 'none' }}>{label()}</span>
+          <span class="note ell" style={{ flex: 1 }} title={props.plugin?.cid}>{[props.plugin?.vendor, props.plugin?.path || props.plugin?.cid].filter(Boolean).join(' · ')}</span>
+        </div>
+      </Show>
       <input class="textin" placeholder={t('c.fx.searchParam')} value={q()} onInput={e => setQ(e.currentTarget.value)} onKeyDown={e => e.stopPropagation()} />
       <Show when={guiErr()}>{e => <span class="note err">{e()}</span>}</Show>
       <Show when={unsafeReason(loadErr())} fallback={

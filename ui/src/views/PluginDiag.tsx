@@ -52,6 +52,7 @@ function PluginDiagBody(props: { id: Id }) {
         <p class="note" title={name()}>{t(alive() ? 'd.pdiag.introUp' : 'd.pdiag.introDown', { name: name() })}</p>
         <div class="row"><span>{t('d.pdiag.status')}</span><div style={{ flex: 1 }} /><b class={alive() ? '' : 'warn'}>{alive() ? t('d.pdiag.alive') : t('d.pdiag.waiting')}</b></div>
         <div class="row"><span>{t('d.pdiag.late')}</span><div style={{ flex: 1 }} /><span class="mono">{st()?.late ?? 0}</span></div>
+        <div class="row"><span>{t('d.pdiag.dropped')}</span><div style={{ flex: 1 }} /><span class="mono">{st()?.dropped ?? 0}</span></div>
         <div class="row"><span>{t('d.pdiag.died')}</span><div style={{ flex: 1 }} /><span class="mono">{st()?.died ?? 0}</span></div>
         <div class="row"><span>{t('d.pdiag.restarts')}</span><div style={{ flex: 1 }} /><span class="mono">{st()?.restarts ?? 0}</span></div>
         <Show when={st()?.lastError}><p class="note warn mono" role="alert">{st()!.lastError}</p></Show>

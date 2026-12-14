@@ -1354,7 +1354,7 @@ export interface PluginCrashSuspect { format: string; cid: string; name: string;
  * for in-process plugins — nothing to diagnose). `alive`: a worker answers; `lastError` is the
  * last spawn failure the supervisor saw ('' = none).
  */
-export interface PluginStatus { isolated: boolean; alive?: boolean; late?: number; died?: number; restarts?: number; lastError?: string }
+export interface PluginStatus { isolated: boolean; alive?: boolean; late?: number; dropped?: number; died?: number; restarts?: number; lastError?: string }
 /**
  * One parameter of a hosted plugin. `value`/`def` are normalized 0..1 (what `pluginSetParam` and automation take),
  * `display` the plugin's text for the value. LV2 adds the port's own range and kind: `real` within `min..max` in

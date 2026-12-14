@@ -17,6 +17,7 @@
 //   u32 sheds · u32 hogged · u64 hogId (realtime shed count, watchdog-muted fx count and last muted id; absent in old frames)
 //   u32 isoLate · u32 isoDied · u32 isoRestarts · u64 isoId (process-isolated plugins: late blocks, worker
 //       deaths, respawns and the last crashed instance's id; absent in old frames)
+//   u32 noteDrops · u32 isoDropped (notes lost to full plugin event schedules / remote rt rings)
 //
 // The decoder writes into long-lived objects so a 60 Hz stream does not allocate per frame.
 
@@ -89,6 +90,10 @@ export interface Frame {
   isoRestarts: number;
   /** Id of the last instance whose worker died (0 = none). */
   isoId: number;
+  /** Notes plugin instruments never played: their event schedules were full (0 = none). */
+  noteDrops: number;
+  /** Notes/CCs remote workers dropped with their realtime ring full (0 = none). */
+  isoDropped: number;
 }
 
 export class TelemetryDecoder {
@@ -98,6 +103,7 @@ export class TelemetryDecoder {
     patBeat: -1, underruns: 0, collisions: [], patCount: 0, patRec: null, ins: new Map(), fxIds: [], rec: null,
     sheds: 0, hogged: 0, hogId: 0,
     isoLate: 0, isoDied: 0, isoRestarts: 0, isoId: 0,
+    noteDrops: 0, isoDropped: 0,
   };
   /** Latest analysis per fx id (persists across frames that carry no fx). */
   fx = new Map<number, FxFrame>();
@@ -230,7 +236,9 @@ export class TelemetryDecoder {
       f.isoLate = o + 4 <= buf.byteLength ? v.getUint32(o, true) : 0; o += 4;
       f.isoDied = o + 4 <= buf.byteLength ? v.getUint32(o, true) : 0; o += 4;
       f.isoRestarts = o + 4 <= buf.byteLength ? v.getUint32(o, true) : 0; o += 4;
-      f.isoId = o + 8 <= buf.byteLength ? Number(v.getBigUint64(o, true)) : 0;
+      f.isoId = o + 8 <= buf.byteLength ? Number(v.getBigUint64(o, true)) : 0; o += 8;
+      f.noteDrops = o + 4 <= buf.byteLength ? v.getUint32(o, true) : 0; o += 4;
+      f.isoDropped = o + 4 <= buf.byteLength ? v.getUint32(o, true) : 0;
     } catch {
       return false;
     }
@@ -265,6 +273,8 @@ export interface EncFrame {
   hogId?: number;
   isoLate?: number;
   isoDied?: number;
+  noteDrops?: number;
+  isoDropped?: number;
   isoRestarts?: number;
   isoId?: number;
   ins: { id: number; l: number; r: number; rl?: number; rr?: number }[];
@@ -277,7 +287,7 @@ export function encodeFrame(f: EncFrame): ArrayBuffer {
   const xyBytes = f.fx.reduce((a, e) => a + (e.xy?.length ?? 0) * 4, 0);
   const nCol = f.collisions?.length ?? 0;
   const prBytes = f.patRec ? 12 + 8 + (f.patRec.done.length + f.patRec.held.length) * 20 : 0;
-  const size = 36 + f.ins.length * 20 + 4 + f.fx.length * FX_BYTES + xyBytes + 4 + recBytes + 8 + 4 + 4 + nCol * 28 + 8 + 4 + prBytes + 8 + 16 + 20;
+  const size = 36 + f.ins.length * 20 + 4 + f.fx.length * FX_BYTES + xyBytes + 4 + recBytes + 8 + 4 + 4 + nCol * 28 + 8 + 4 + prBytes + 8 + 16 + 20 + 8;
   const buf = new ArrayBuffer(size);
   const v = new DataView(buf);
   v.setUint32(0, MAGIC, true);
@@ -347,6 +357,8 @@ export function encodeFrame(f: EncFrame): ArrayBuffer {
   v.setUint32(o, (f.isoLate ?? 0) >>> 0, true); o += 4;
   v.setUint32(o, (f.isoDied ?? 0) >>> 0, true); o += 4;
   v.setUint32(o, (f.isoRestarts ?? 0) >>> 0, true); o += 4;
-  v.setBigUint64(o, BigInt(f.isoId ?? 0), true);
+  v.setBigUint64(o, BigInt(f.isoId ?? 0), true); o += 8;
+  v.setUint32(o, (f.noteDrops ?? 0) >>> 0, true); o += 4;
+  v.setUint32(o, (f.isoDropped ?? 0) >>> 0, true);
   return buf;
 }

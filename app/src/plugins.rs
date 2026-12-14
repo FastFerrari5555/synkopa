@@ -347,7 +347,7 @@ impl PluginFactory for Factory {
     fn iso_stats(&self) -> wave_engine::IsoStats {
         let list = self.0.iso_counters.lock().clone();
         let t = wave_plugin_iso::total_stats(&list);
-        wave_engine::IsoStats { late: t.late, died: t.died, restarts: t.restarts, last_id: t.last_id }
+        wave_engine::IsoStats { late: t.late, dropped: t.dropped, died: t.died, restarts: t.restarts, last_id: t.last_id }
     }
 }
 
@@ -693,8 +693,11 @@ impl Plugins {
     }
 
     /// Open (or bring forward) or close the plugin's own window, under Synkopa's header showing
-    /// `label`, pinned on top of the app when `pinned`. On Windows and macOS, `keys_to_plugin` sets
-    /// keyboard priority for a new editor. This waits for the UI thread to handle the window.
+    /// `label`, pinned on top of the app when `pinned`, docked inside the app's window when
+    /// `docked` (X11 only — elsewhere the window floats either way). On Windows and macOS,
+    /// `keys_to_plugin` sets keyboard priority for a new editor. This waits for the UI thread
+    /// to handle the window.
+    #[allow(clippy::too_many_arguments)]
     pub fn editor(
         &self,
         app: &tauri::AppHandle,
@@ -703,6 +706,7 @@ impl Plugins {
         label: wave_plugin_windows::Label,
         pinned: bool,
         keys_to_plugin: bool,
+        docked: bool,
     ) -> Result<(), String> {
         let h = self.handle(fx)?;
         if open {
@@ -731,6 +735,9 @@ impl Plugins {
                 r.open_editor(&label.title, &label.subtitle, label.tag, xid)?;
                 let _ = r.set_editor_pinned(pinned);
                 let _ = r.set_keys_to_plugin(label.tag, keys_to_plugin);
+                if !docked {
+                    let _ = r.set_docked(label.tag, false);
+                }
                 if xid != 0 {
                     centre_window(app, |tag| r.window_rect(tag).ok().flatten(), |tag, at| r.set_visible(tag, true, at).ok(), label.tag);
                 }
@@ -775,6 +782,10 @@ impl Plugins {
                     Handle::Lv2(h) => h.set_editor_pinned(pinned),
                     Handle::Remote(_) => {}
                 }
+                // the remembered home: inside the app's window or out on its own
+                if !docked {
+                    let _ = w.set_docked(fx, false);
+                }
                 // an embedded window comes up centred on the app's
                 if w.embed_parent() != 0 {
                     centre_window(&a, |tag| w.window_rect(tag), |tag, at| w.set_visible(tag, true, at).ok(), fx);
@@ -816,6 +827,9 @@ fn remote_window_handler(app: &tauri::AppHandle) -> impl Fn(&wave_plugin_iso::Wi
         }
         wave_plugin_iso::WindowEvent::Pin(id, pinned) => {
             let _ = app.emit("plugin-pin", serde_json::json!({ "id": id, "pinned": pinned }));
+        }
+        wave_plugin_iso::WindowEvent::Dock(id, docked) => {
+            let _ = app.emit("plugin-dock", serde_json::json!({ "id": id, "docked": docked }));
         }
         wave_plugin_iso::WindowEvent::KeysToPlugin(id, on) => {
             let _ = app.emit("plugin-keys", serde_json::json!({ "id": id, "toPlugin": on }));

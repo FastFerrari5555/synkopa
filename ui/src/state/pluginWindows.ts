@@ -62,6 +62,16 @@ function setPinPref(cid: string, pinned: boolean) {
   if (pinned) m[cid] = true; else delete m[cid];
   try { localStorage.setItem(PIN_KEY, JSON.stringify(m)); } catch { /* private window */ }
 }
+// whether a plugin's window floats as its own OS-level window (undocked) survives a restart,
+// per plugin class (the header's dock toggles at runtime; the app reports it through `plugin-dock`)
+const DOCK_KEY = 'wave.pluginDock';
+const dockPrefs = (): Record<string, boolean> => { try { return JSON.parse(localStorage.getItem(DOCK_KEY) ?? '{}'); } catch { return {}; } };
+const dockPref = (cid: string) => dockPrefs()[cid] !== false; // docked unless remembered floating
+function setDockPref(cid: string, docked: boolean) {
+  const m = dockPrefs();
+  if (!docked) m[cid] = false; else delete m[cid];
+  try { localStorage.setItem(DOCK_KEY, JSON.stringify(m)); } catch { /* private window */ }
+}
 // the header's keyboard button (FL's "Typing keyboard priority"): every key to the plugin, per
 // plugin class, for plugins with text fields or keys of their own; reported through `plugin-keys`
 const KEYS_KEY = 'wave.pluginKeys';
@@ -89,6 +99,12 @@ export function reportPin(id: Id, pinned: boolean) {
   if (p) setPinPref(p.ref.cid, pinned);
 }
 
+/** Called by App for the header dock button's report (the window has already applied it). */
+export function reportDock(id: Id, docked: boolean) {
+  const p = pluginOf(id);
+  if (p) setDockPref(p.ref.cid, docked);
+}
+
 // the user may close a plugin window with its own X (or the plugin may go): follow it
 let poll = 0;
 function watch() {
@@ -108,7 +124,7 @@ export async function openEditor(id: Id): Promise<void> {
   const p = pluginOf(id);
   if (!p) throw new Error(`${id} is not a plugin`);
   try {
-    await be().pluginEditor(id, true, pluginLabel(id), pinPref(p.ref.cid), keysPref(p.ref.cid));
+    await be().pluginEditor(id, true, pluginLabel(id), pinPref(p.ref.cid), keysPref(p.ref.cid), dockPref(p.ref.cid));
   } catch (e) {
     if (isNoEditor(e)) noEditorCids.add(p.ref.cid);
     throw e;

@@ -203,12 +203,19 @@ pub struct Shared {
     /// Blocks a process-isolated plugin answered too late (telemetry; copied
     /// from the factory's `IsoStats` by housekeeping).
     iso_late: AtomicU32,
+    /// Realtime messages dropped with a worker's ring full (telemetry; copied
+    /// from the factory's `IsoStats` by housekeeping).
+    iso_dropped: AtomicU32,
     /// Plugin worker deaths since start (telemetry).
     iso_died: AtomicU32,
     /// Plugin workers respawned with their last state (telemetry).
     iso_restarts: AtomicU32,
     /// The most recently crashed instance's engine id, 0 while none (telemetry).
     iso_id: AtomicU64,
+    /// Notes a plugin instrument never queued because its event schedule was
+    /// full (telemetry; the audio thread counts — a dropped note is silent
+    /// otherwise: it just does not play).
+    note_drops: AtomicU32,
 }
 
 /// A landed CC value as one atomic word: the value's bits, the low 8 bits of the reset
@@ -275,9 +282,11 @@ impl Shared {
             hogged: AtomicU32::new(0),
             hog_id: AtomicU64::new(0),
             iso_late: AtomicU32::new(0),
+            iso_dropped: AtomicU32::new(0),
             iso_died: AtomicU32::new(0),
             iso_restarts: AtomicU32::new(0),
             iso_id: AtomicU64::new(0),
+            note_drops: AtomicU32::new(0),
         }
     }
     /// The packed value a learned binding on `cc` last landed (see [`pack_cc`]); `u64::MAX`
@@ -357,6 +366,10 @@ impl Shared {
     pub fn iso_late(&self) -> u32 {
         self.iso_late.load(Relaxed)
     }
+    /// Realtime messages (notes, CCs) a worker's ring dropped when full.
+    pub fn iso_dropped(&self) -> u32 {
+        self.iso_dropped.load(Relaxed)
+    }
     /// Plugin worker deaths since start.
     pub fn iso_died(&self) -> u32 {
         self.iso_died.load(Relaxed)
@@ -364,6 +377,10 @@ impl Shared {
     /// Plugin workers successfully respawned with their last state.
     pub fn iso_restarts(&self) -> u32 {
         self.iso_restarts.load(Relaxed)
+    }
+    /// Notes plugin instruments dropped with their event schedule full.
+    pub fn note_drops(&self) -> u32 {
+        self.note_drops.load(Relaxed)
     }
     /// Engine id (fx or channel) of the last instance whose worker died.
     pub fn iso_id(&self) -> u64 {
@@ -373,6 +390,7 @@ impl Shared {
     /// (housekeeping thread; the audio thread never writes these).
     pub fn set_iso(&self, s: &crate::engine::IsoStats) {
         self.iso_late.store(s.late, Relaxed);
+        self.iso_dropped.store(s.dropped, Relaxed);
         self.iso_died.store(s.died, Relaxed);
         self.iso_restarts.store(s.restarts, Relaxed);
         self.iso_id.store(s.last_id, Relaxed);
@@ -2047,6 +2065,8 @@ pub struct Rt {
     /// Live notes through the channel functions (arpeggiator, echo, mono: see
     /// [`crate::chanfunc::Live`]), and the beat clock their arpeggios follow while stopped.
     live: crate::chanfunc::Live,
+    /// Live keys down awaiting their up (see [`HeldLive`]).
+    held_live: HeldLive,
     free_beat: f64,
     /// Pattern loop passes played since it started: an echo of a pass before the first is
     /// never heard.
@@ -2211,6 +2231,7 @@ impl Rt {
             fade_pos: usize::MAX,
             mask_taps: vec![],
             live: crate::chanfunc::Live::default(),
+            held_live: HeldLive::default(),
             free_beat: 0.0,
             pat_pass: 0,
             pat_grow: false,
@@ -2790,6 +2811,8 @@ impl Rt {
                             let ch = &tl.chans[i];
                             // the key range filters the played key; the transpose shifts what sounds
                             let xkey = key.saturating_add_signed(ch.func.transpose);
+                            // its up releases this key, wherever the transpose moved meanwhile
+                            self.held_live.on(chan, key, xkey);
                             // the channel plays OUT: the key leaves as MIDI instead of a voice
                             if let Some(och) = ch.midi_out {
                                 let v = (vel * 127.0).round().clamp(1.0, 127.0) as u8;
@@ -2832,10 +2855,11 @@ impl Rt {
                             }
                         }
                     } else {
-                        // shifted the same as the down, so it releases what the down started
-                        // (a transpose change mid-hold can orphan a note — MidiOff clears it)
-                        let key =
-                            tl.chans.iter().find(|c| c.id == chan).map(|ch| key.saturating_add_signed(ch.func.transpose)).unwrap_or(key);
+                        // the key the down actually played — the transpose may have moved since
+                        // (a re-transpose here would orphan the sounding note)
+                        let key = self.held_live.take(chan, key).unwrap_or_else(|| {
+                            tl.chans.iter().find(|c| c.id == chan).map(|ch| key.saturating_add_signed(ch.func.transpose)).unwrap_or(key)
+                        });
                         // a routed channel's key-up leaves as MIDI (no local voice to release)
                         if let Some(ch) = tl.chans.iter().find(|c| c.id == chan) {
                             if let Some(och) = ch.midi_out {
@@ -3224,6 +3248,7 @@ impl Rt {
     /// Every held key is let go (live keys, the pedal): what sounds goes into its release.
     fn release_keys(&mut self) {
         self.live.all_off();
+        self.held_live.clear();
         self.voices.all_notes_off();
         self.synths.all_notes_off();
         self.plugs.all_notes_off();
@@ -3289,6 +3314,7 @@ impl Rt {
     fn silence(&mut self) {
         self.loop_preview = None;
         self.live.all_off();
+        self.held_live.clear();
         self.voices.clear();
         self.synths.silence();
         self.plugs.stop_all();
@@ -3772,6 +3798,10 @@ impl Rt {
                 &mut self.graph.track_dirty,
                 self.hog_watch,
             );
+        }
+        let dropped = self.plugs.take_dropped();
+        if dropped > 0 {
+            self.shared.note_drops.fetch_add(dropped, Relaxed);
         }
         // what this block played is where the next one glides from
         for c in self.timeline.chans.iter_mut() {
@@ -4629,6 +4659,55 @@ fn process_insert(
 /// The parked note-offs cap. Past it the newest off is not parked (the note hangs until the
 /// next flush — the same class as a dropped ring push); the Vec never grows in the callback.
 const MOUT_OFFS_MAX: usize = 4096;
+
+/// The live keys one user can hold down at once (two hands on the typing keyboard, or
+/// a MIDI keyboard's ten fingers, plus the pedal's stragglers). Past it a down is not
+/// remembered — its up falls back to the transpose as it stands then.
+const HELD_LIVE: usize = 64;
+
+/// Live keys down awaiting their up: `(channel, raw key, played key)`. The off must
+/// release the key the on actually sounded — `func.transpose` may have moved between
+/// them (re-transposing the off would orphan the sounding note). Fixed-size, linear
+/// scan: the callback never allocates.
+struct HeldLive {
+    held: [(u64, u8, u8); HELD_LIVE],
+    n: usize,
+}
+
+impl Default for HeldLive {
+    fn default() -> Self {
+        Self { held: [(0, 0, 0); HELD_LIVE], n: 0 }
+    }
+}
+
+impl HeldLive {
+    /// A live key went down on `chan`: `played` is what its up must release.
+    fn on(&mut self, chan: Id, raw: u8, played: u8) {
+        if let Some(e) = self.held[..self.n].iter_mut().find(|e| e.0 == chan && e.1 == raw) {
+            e.2 = played;
+            return;
+        }
+        if self.n < HELD_LIVE {
+            self.held[self.n] = (chan, raw, played);
+            self.n += 1;
+        }
+    }
+
+    /// A live key came up on `chan`: the key its down played (`None`: no down on
+    /// record — it was filtered, released already, or the table was full).
+    fn take(&mut self, chan: Id, raw: u8) -> Option<u8> {
+        let i = self.held[..self.n].iter().position(|e| e.0 == chan && e.1 == raw)?;
+        let played = self.held[i].2;
+        self.held.copy_within(i + 1..self.n, i);
+        self.n -= 1;
+        Some(played)
+    }
+
+    /// A transport stop or silence released everything.
+    fn clear(&mut self) {
+        self.n = 0;
+    }
+}
 
 /// Queues one MIDI out message due `at` frames into the callback (a free fn: the scheduler
 /// calls it while `self.timeline` is borrowed, so only the fields it needs are taken). A

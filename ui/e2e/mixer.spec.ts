@@ -265,9 +265,14 @@ test.describe('Mixer', () => {
     const added = ins(1)(await engine(app)).fx[n0];
     expect(added.type).toBe('plugin');
 
-    // a plugin shows its own window; the gear in that window's header opens Synkopa's, with the parameter list
+    // a plugin shows its own window (the rack row opens it); the gear in that window's header flips
+    // it to Synkopa's settings view — a panel docked under the header — with the parameter list
+    await app.locator(`.slot[data-motion-fx="${added.id}"]`).click();
+    await expect.poll(() => app.evaluate(async id =>
+      (window as unknown as { __waveMock: { pluginEditorOpen(id: number): Promise<boolean> } }).__waveMock.pluginEditorOpen(id), added.id)).toBe(true);
     await app.evaluate(id => (window as unknown as { __waveMock: { pressEditorSettings(id: number): void } }).__waveMock.pressEditorSettings(id), added.id);
-    const slider = app.locator(`[data-fxwin="${added.id}"]`).getByRole('slider', { name: 'Drive' });
+    const tab = app.locator(`[data-plugtab="${added.id}"]`);
+    const slider = tab.getByRole('slider', { name: 'Drive' });
     await expect(slider).toBeVisible();
     const box = (await slider.boundingBox())!;
     const y = box.y + box.height / 2;
@@ -284,6 +289,9 @@ test.describe('Mixer', () => {
       const be = (window as unknown as { __waveMock: { pluginParams(id: number): Promise<{ name: string; value: number }[]> } }).__waveMock;
       return (await be.pluginParams(id)).find(p => p.name === 'Drive')!.value;
     }, added.id)).toBeGreaterThan(0.9);
+    // the play icon flips the window back to the plugin view: the settings panel goes
+    await app.evaluate(id => (window as unknown as { __waveMock: { pressEditorView(id: number): void } }).__waveMock.pressEditorView(id), added.id);
+    await expect(tab).toBeHidden();
   });
 });
 

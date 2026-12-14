@@ -112,7 +112,7 @@ describe('telemetry decoder', () => {
     expect(Array.from(f.rec!.peaks)).toEqual([-0.5, 0.5, -0.25, 0.25]);
     expect(d.frame).toMatchObject({ chordAuditionId: 91, chordAuditionPos: 1.25, isoLate: 3, isoDied: 1, isoRestarts: 1, isoId: 904 });
     // drop the shed/hog/iso tail and the chord-audition block: the decoder defaults them all
-    expect(d.decode(buf.slice(0, -8 - 16 - 20))).toBe(true);
+    expect(d.decode(buf.slice(0, -8 - 16 - 20 - 8))).toBe(true);
     expect(d.frame).toMatchObject({ chordAuditionId: 0, chordAuditionPos: -1, sheds: 0, hogged: 0, isoDied: 0, isoId: 0 });
   });
   it('keeps the last analysis when a frame carries no fx, and rejects bad magic', () => {
@@ -130,7 +130,7 @@ describe('telemetry decoder', () => {
     const base = { seq: 1, beat: 0, playing: false, recording: false, previewing: false, inLevel: 0, previewPos: -1, cpu: 0.5, ins: [], fx: [], rec: null };
     // The same layout crates/engine/tests/underruns.rs checks on the writer's side.
     const buf = encodeFrame({ ...base, underruns: 2 });
-    expect(buf.byteLength).toBe(116);
+    expect(buf.byteLength).toBe(124);
     expect(new DataView(buf).getFloat64(44, true)).toBe(-1);
     expect(new DataView(buf).getUint32(52, true)).toBe(2);
     expect(new DataView(buf).getFloat64(60, true)).toBe(0);
@@ -155,7 +155,7 @@ describe('telemetry decoder', () => {
     const patRec = { pattern: 9, serial: 3, offset: 1, done: [n(4, 2)], held: [n(20, 6.5)] };
     const buf = encodeFrame({ ...base, patCount: 2.5, patRec });
     // crates/engine/tests/underruns.rs `a_pattern_recordings_notes_follow_the_count_in`
-    expect(buf.byteLength).toBe(68 + 4 + 12 + 4 + 20 + 4 + 20 + 8 + 16 + 20);
+    expect(buf.byteLength).toBe(68 + 4 + 12 + 4 + 20 + 4 + 20 + 8 + 16 + 20 + 8);
     const v = new DataView(buf);
     expect([v.getUint32(68, true), v.getUint32(72, true), v.getUint32(76, true), v.getUint32(80, true), v.getUint32(84, true)]).toEqual([1, 9, 3, 1, 1]);
     expect([v.getUint32(88, true), v.getUint32(92, true), v.getFloat32(96, true), v.getFloat32(100, true), v.getFloat32(104, true)]).toEqual([77, 61, 0.5, 4, 2]);
@@ -163,9 +163,9 @@ describe('telemetry decoder', () => {
     expect(d.decode(buf)).toBe(true);
     expect(d.frame.patCount).toBe(2.5);
     expect(d.frame.patRec).toEqual(patRec);
-    // a truncated note list is a malformed frame (past the 36 trailing shed/iso bytes)
-    expect(d.decode(buf.slice(0, buf.byteLength - 36 - 12))).toBe(false);
-    expect(d.decode(buf.slice(0, buf.byteLength - 36 - 4))).toBe(false);
+    // a truncated note list is a malformed frame (past the 44 trailing shed/iso/drop bytes)
+    expect(d.decode(buf.slice(0, buf.byteLength - 44 - 12))).toBe(false);
+    expect(d.decode(buf.slice(0, buf.byteLength - 44 - 4))).toBe(false);
   });
 });
 

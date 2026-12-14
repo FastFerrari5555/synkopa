@@ -2075,8 +2075,9 @@ async fn plugin_add(
 
 /// Open or close a plugin's own window. `title` / `subtitle`: what Synkopa's header above it
 /// says (the UI's names, in its language); `pinned`: kept on top of the app; `keys_to_plugin`:
-/// every key goes to the plugin instead of Synkopa answering its keys first. The header's
-/// gear emits `plugin-settings`, its pin `plugin-pin`, its keyboard button `plugin-keys`.
+/// every key goes to the plugin instead of Synkopa answering its keys first; `docked`: inside
+/// the app's window rather than as its own OS-level window (X11). The header's gear emits
+/// `plugin-settings`, its pin `plugin-pin`, its dock `plugin-dock`, its keyboard button `plugin-keys`.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn plugin_editor(
@@ -2088,9 +2089,10 @@ async fn plugin_editor(
     subtitle: Option<String>,
     pinned: Option<bool>,
     keys_to_plugin: Option<bool>,
+    docked: Option<bool>,
 ) -> R<()> {
     let label = wave_plugin_windows::Label { title: title.unwrap_or_default(), subtitle: subtitle.unwrap_or_default(), tag: fx_id };
-    app.plugins.editor(&handle, fx_id, open, label, pinned.unwrap_or(false), keys_to_plugin.unwrap_or(false))
+    app.plugins.editor(&handle, fx_id, open, label, pinned.unwrap_or(false), keys_to_plugin.unwrap_or(false), docked.unwrap_or(true))
 }
 
 /// Whether the typing keyboard is on (the UI's Ctrl+T): its piano keys then play from a focused
@@ -2939,6 +2941,12 @@ fn start_app(tapp: &mut tauri::App, boot: Arc<boot::Boot>, reopen_last: bool) {
     let ph = tapp.handle().clone();
     plugin_windows.set_pinned_handler(std::rc::Rc::new(move |id, pinned| {
         let _ = ph.emit("plugin-pin", json!({ "id": id, "pinned": pinned }));
+    }));
+    // the dock button in a plugin window's header (inside the app's window or floating
+    // on its own): the UI keeps the per-plugin choice for next time
+    let dh = tapp.handle().clone();
+    plugin_windows.set_dock_handler(std::rc::Rc::new(move |id, docked| {
+        let _ = dh.emit("plugin-dock", json!({ "id": id, "docked": docked }));
     }));
     // keys Synkopa takes from a focused plugin window (the typing keyboard, Space, global
     // shortcuts): the UI runs them through the main window's key handling

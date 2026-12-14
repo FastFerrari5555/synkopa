@@ -456,6 +456,11 @@ pub(crate) fn set_flipped(_handle: isize, _on: bool) -> Option<(i32, i32, i32, i
     None
 }
 
+/// Docking is an X11-embedding thing: a floating window has nowhere to dock.
+pub(crate) fn set_docked(_handle: isize, _docked: bool) -> Option<bool> {
+    None
+}
+
 pub(crate) fn tag_of(handle: isize) -> Option<u64> {
     mac(handle).map(|m| m.state.tag)
 }

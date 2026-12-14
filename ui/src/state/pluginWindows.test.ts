@@ -145,6 +145,27 @@ describe('plugin windows (FL wrapper)', () => {
     await vi.waitFor(() => expect(mock.editorKeysToPlugin(fx.id)).toBe(false));
   });
 
+  it('the header dock button (plugin window out of the app) is remembered per plugin and opens the next window the same way', async () => {
+    const m = insert();
+    A.addPlugin(m.id, vst3('Kontakt'));
+    await sync();
+    const fx = store.S.project.inserts.find(x => x.id === m.id)!.fx.at(-1)!;
+    await vi.waitFor(() => expect(pw.editorOpen(fx.id)).toBe(true));
+    expect(mock.editorDocked(fx.id)).toBe(true);
+    mock.on('plugin-dock', ({ id, docked }) => pw.reportDock(id, docked));
+    mock.pressEditorDock(fx.id);
+    await vi.waitFor(() => expect(localStorageMap.get('wave.pluginDock')).toContain('Kontakt'), { timeout: 2000 });
+    await pw.closeEditor(fx.id);
+    await pw.openEditor(fx.id);
+    await vi.waitFor(() => expect(mock.editorDocked(fx.id)).toBe(false));
+    // re-docking survives the same way
+    mock.pressEditorDock(fx.id);
+    await vi.waitFor(() => expect(JSON.parse(localStorageMap.get('wave.pluginDock') ?? '{}')).toEqual({}), { timeout: 2000 });
+    await pw.closeEditor(fx.id);
+    await pw.openEditor(fx.id);
+    await vi.waitFor(() => expect(mock.editorDocked(fx.id)).toBe(true));
+  });
+
   it('a focused plugin window hands Synkopa its keys like the engine: typing keys only while typing is on, never with keys to plugin', async () => {
     const m = insert();
     A.addPlugin(m.id, vst3('Vitalium'));

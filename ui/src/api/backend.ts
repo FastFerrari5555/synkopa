@@ -54,6 +54,8 @@ export interface EventMap {
   'plugin-settings': { id: Id };
   /** The pin in a plugin window's header: the user pinned (`pinned`) or unpinned the window on top of the app. */
   'plugin-pin': { id: Id; pinned: boolean };
+  /** The dock button in a plugin window's header: the window now lives inside the app's (`docked`) or as its own OS-level window. */
+  'plugin-dock': { id: Id; docked: boolean };
   /** The keyboard button in a plugin window's header: every key now goes to the plugin (`toPlugin`), or Synkopa answers its keys first again. */
   'plugin-keys': { id: Id; toPlugin: boolean };
   /** A key Synkopa took from a focused plugin window (typing keyboard, Space, global shortcuts): handle it as if pressed in the main window. */
@@ -471,7 +473,7 @@ export interface Backend {
   storeOpen(id: string, which: StoreLink): Promise<void>;
   /** A plugin's own window (VST3; LV2 with an X11 interface on Linux) under Synkopa's header showing `label`. Rejects with
    *  `NO_EDITOR: …` when the plugin has no window of its own, and with the reason when none can be shown here. */
-  pluginEditor(fxId: Id, open: boolean, label?: { title: string; subtitle: string }, pinned?: boolean, keysToPlugin?: boolean): Promise<void>;
+  pluginEditor(fxId: Id, open: boolean, label?: { title: string; subtitle: string }, pinned?: boolean, keysToPlugin?: boolean, docked?: boolean): Promise<void>;
   /** Tell plugin windows whether the typing keyboard is on: its piano keys then play from a focused plugin window too (`plugin-key`). */
   /** `scale`: the typing keyboard plays the song scale (its middle letter row plays too). */
   pluginTypingKeys(on: boolean, scale?: boolean): Promise<void>;
@@ -873,7 +875,8 @@ export function tauriBackend(): Backend {
     storeCancel: () => invoke('store_cancel'),
     storeUninstall: id => invoke('store_uninstall', { id }),
     storeOpen: (id, which) => invoke('store_open', { id, which }),
-    pluginEditor: (fxId, open, label, pinned, keysToPlugin) => invoke('plugin_editor', { fxId, open, title: label?.title, subtitle: label?.subtitle, pinned, keysToPlugin }),
+    pluginEditor: (fxId, open, label, pinned, keysToPlugin, docked) =>
+      invoke('plugin_editor', { fxId, open, title: label?.title, subtitle: label?.subtitle, pinned, keysToPlugin, docked }),
     pluginTypingKeys: (on, scale) => invoke('plugin_typing_keys', { on, scale: scale ?? false }),
     pluginEditorOpen: fxId => invoke('plugin_editor_open', { fxId }),
     pluginHeaderState: (fxId, state) => invoke('plugin_header_state', { fxId, state }),

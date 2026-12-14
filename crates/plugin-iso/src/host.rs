@@ -68,6 +68,9 @@ pub struct IsoCounters {
     pub id: u64,
     /// Blocks answered too late (silence went out instead).
     pub late: AtomicU32,
+    /// Realtime messages (notes, CCs) the worker's ring had no room for — the
+    /// event is gone: a note lost this way simply never plays.
+    pub dropped: AtomicU32,
     /// Worker deaths seen by the supervisor.
     pub died: AtomicU32,
     /// Successful respawns.
@@ -80,6 +83,8 @@ pub struct IsoCounters {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct IsoStats {
     pub late: u32,
+    /// Realtime messages dropped with the worker's ring full.
+    pub dropped: u32,
     pub died: u32,
     pub restarts: u32,
     pub last_id: u64,
@@ -91,6 +96,8 @@ pub struct IsoStats {
 pub struct IsoStatus {
     pub alive: bool,
     pub late: u32,
+    /// Realtime messages (notes, CCs) dropped with the worker's ring full.
+    pub dropped: u32,
     pub died: u32,
     pub restarts: u32,
     pub last_error: String,
@@ -273,7 +280,7 @@ impl RemoteShared {
     /// Post an audio-side op; drops (and counts) when the ring is full.
     fn post_rt(&self, link: &LinkInner, msg: &[u8]) {
         if !link.shm_mut().rt_ring.write_msg(msg) {
-            self.counters.late.fetch_add(1, Relaxed);
+            self.counters.dropped.fetch_add(1, Relaxed);
         }
     }
 }
@@ -544,6 +551,8 @@ pub enum WindowEvent {
     Settings(u64),
     /// The pin toggled: `bool` = now pinned on top.
     Pin(u64, bool),
+    /// The dock button toggled: `bool` = now inside the app's window.
+    Dock(u64, bool),
     /// The keyboard button toggled: `bool` = every key to the plugin.
     KeysToPlugin(u64, bool),
     /// A key the window took for the app (`KeyboardEvent` `code` / `key`).
@@ -566,6 +575,7 @@ fn decode_event(m: &[u8]) -> Option<WindowEvent> {
     match op {
         event_op::SETTINGS => Some(WindowEvent::Settings(r.u64()?)),
         event_op::PIN => Some(WindowEvent::Pin(r.u64()?, r.u8()? != 0)),
+        event_op::DOCK => Some(WindowEvent::Dock(r.u64()?, r.u8()? != 0)),
         event_op::KEYS_TO_PLUGIN => Some(WindowEvent::KeysToPlugin(r.u64()?, r.u8()? != 0)),
         event_op::KEY => {
             let (tag, code, key, down, shift, ctrl, alt) = (r.u64()?, r.str()?, r.str()?, r.u8()?, r.u8()?, r.u8()?, r.u8()?);
@@ -896,6 +906,7 @@ impl RemoteHandle {
         IsoStatus {
             alive: self.shared.live_link_rt().is_some(),
             late: self.shared.counters.late.load(Relaxed),
+            dropped: self.shared.counters.dropped.load(Relaxed),
             died: self.shared.counters.died.load(Relaxed),
             restarts: self.shared.counters.restarts.load(Relaxed),
             last_error: self.shared.last_error.lock().clone(),
@@ -1014,6 +1025,19 @@ impl RemoteHandle {
             Err(_) => Ok(None),
         }
     }
+    /// Dock (`true`) or undock (`false`) the window tagged `tag`; answers the
+    /// state it is in. `Ok(None)`: the window cannot dock (not embedded or not
+    /// open — its header shows no dock button then anyway).
+    pub fn set_docked(&self, tag: u64, docked: bool) -> Result<Option<bool>, String> {
+        let link = self.shared.live_link().ok_or_else(|| self.gone())?;
+        let mut p = Vec::with_capacity(9);
+        put_u64(&mut p, tag);
+        p.push(docked as u8);
+        match self.shared.request(&link, ctrl_op::SET_DOCKED, &p) {
+            Ok(b) => Ok(b.first().copied().map(|v| v != 0)),
+            Err(_) => Ok(None),
+        }
+    }
     /// Where the worker's plugin-window events go (`WindowEvent`) — the app
     /// installs an emitter; called on the supervisor thread, keep it a handoff.
     pub fn set_event_handler(&self, f: impl Fn(&WindowEvent) + Send + Sync + 'static) {
@@ -1055,6 +1079,7 @@ fn spawn_shared(id: u64, spec: Spec, state: Option<&[u8]>) -> Result<Arc<RemoteS
         counters: Arc::new(IsoCounters {
             id,
             late: AtomicU32::new(0),
+            dropped: AtomicU32::new(0),
             died: AtomicU32::new(0),
             restarts: AtomicU32::new(0),
             last_id: AtomicU64::new(0),
@@ -1179,6 +1204,7 @@ pub fn total_stats(list: &[Arc<IsoCounters>]) -> IsoStats {
     let mut s = IsoStats::default();
     for c in list {
         s.late = s.late.saturating_add(c.late.load(Relaxed));
+        s.dropped = s.dropped.saturating_add(c.dropped.load(Relaxed));
         s.died = s.died.saturating_add(c.died.load(Relaxed));
         s.restarts = s.restarts.saturating_add(c.restarts.load(Relaxed));
         if c.died.load(Relaxed) > 0 {

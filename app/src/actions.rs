@@ -670,7 +670,7 @@ pub fn plugin_status(app: &dyn Host, fx: u64) -> R<Value> {
     app.ensure_live_plugins();
     match app.plugins().iso_status(fx)? {
         Some(s) => Ok(
-            json!({ "isolated": true, "alive": s.alive, "late": s.late, "died": s.died, "restarts": s.restarts, "lastError": s.last_error }),
+            json!({ "isolated": true, "alive": s.alive, "late": s.late, "dropped": s.dropped, "died": s.died, "restarts": s.restarts, "lastError": s.last_error }),
         ),
         None => Ok(json!({ "isolated": false })),
     }

@@ -72,3 +72,8 @@ pub(crate) fn set_client_size(_id: WindowId, _hwnd: isize, _size: WindowSize) ->
 pub(crate) fn set_flipped(_handle: isize, _on: bool) -> Option<(i32, i32, i32, i32)> {
     None
 }
+
+/// Docking needs a window to reparent into: nothing to dock without a backend.
+pub(crate) fn set_docked(_handle: isize, _docked: bool) -> Option<bool> {
+    None
+}

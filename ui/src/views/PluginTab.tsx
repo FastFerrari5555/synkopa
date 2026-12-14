@@ -1,6 +1,7 @@
 // The settings panel docked under a tab-flipped plugin window's header (FL's view
 // tabs: the plugin icon and the gear). The native header stays — the gear is lit
-// on this view — and this panel covers where the plugin's interface was.
+// on this view — and this panel covers where the plugin's interface was. Its
+// toolbar is one row: the page tabs, the plugin's badge and path, and the tools.
 import { For, Show } from 'solid-js';
 import { t } from '../lib/i18n';
 import { noteName } from '../lib/pitch';
@@ -9,15 +10,15 @@ import { commit } from '../state/edit';
 import { findFx, insName } from '../state/store';
 import { prefs, setPref } from '../state/prefs';
 import { say } from '../state/ui';
-import { canShowPlugin, flipToPlugin, isFlipped, tabFlippedIds, tabRect } from '../state/pluginHeader';
+import { isFlipped, tabFlippedIds, tabRect } from '../state/pluginHeader';
 import { PianoKeys } from '../ui/PianoKeys';
 import { PanelBoundary } from '../ui/PanelBoundary';
 import { PluginBody } from './FxWindow';
 import { DeviceIcon, fxDevice } from '../ui/deviceIcons';
 import { FunctionsPage, funcActive, funcRange } from './ChannelFunc';
-import { chPage, FuncGear, setChPage } from './ChannelWindow';
+import { chPage, setChPage } from './ChannelWindow';
 import * as A from '../state/actions';
-import type { Channel, Id } from '../api/types';
+import { PLUGIN_FORMAT_LABEL, type Channel, type Id, type PluginRef } from '../api/types';
 
 /** One docked settings panel per tab-flipped plugin window. */
 export function PluginTabs() {
@@ -40,36 +41,46 @@ function PluginTab(props: { id: Id }) {
   );
 }
 
-/** A back-to-plugin chip: the panel's own way to the plugin view (the header's play icon is the main one). */
-function PluginChip(props: { id: Id }) {
+/** The plugin's format badge + vendor·path, inline in the toolbar (what the body's
+ * top row shows in a standalone window — chromeless there, it lives here). */
+function PluginMeta(props: { plugin?: PluginRef }) {
   return (
-    <button class="chip cwplug" title={t('b.cw.pluginTip')} onClick={() => void flipToPlugin(props.id, () => {})}>{t('b.cw.plugin')}</button>
+    <>
+      <span class="fxp-badge" style={{ flex: 'none' }}>{PLUGIN_FORMAT_LABEL[props.plugin?.format ?? 'vst3']}</span>
+      <span class="note ell" style={{ flex: 1, 'min-width': 0 }} title={props.plugin?.cid}>
+        {[props.plugin?.vendor, props.plugin?.path || props.plugin?.cid].filter(Boolean).join(' · ')}
+      </span>
+    </>
   );
 }
 
-/** The settings view of a plugin instrument channel: the same body its settings
- * window shows (its Functions and keyboard included), minus the window chrome the
- * native header already gives. */
+/** The settings view of a plugin instrument channel: the plugin's parameters or its
+ * Functions behind tabs (the same `chPage` the settings window's gear toggles), with
+ * the badge, the keyboard toggle and the audition preview inline. */
 function ChanTab(props: { c: Channel }) {
   const c = () => chanById(props.c.id) ?? props.c;
   const plugin = () => { const x = c(); return x.kind === 'plugin' ? x.plugin : undefined; };
   return (
     <div class="tabpanel">
       <div class="tabtools">
-        <FuncGear open={() => chPage() === 'func'} active={() => funcActive(c())} toggle={() => setChPage(chPage() === 'func' ? 'inst' : 'func')} />
-        <span class="ell" style={{ flex: 1, 'min-width': 0, font: '12px var(--sans)', color: 'var(--dim)' }}>{c().name}</span>
+        <div class="seg">
+          <button class={{ on: chPage() !== 'func' }} onClick={() => setChPage('inst')}>{t('b.cw.plugin')}</button>
+          <button class={{ on: chPage() === 'func' }} aria-pressed={chPage() === 'func' ? 'true' : 'false'} title={t(funcActive(c()) ? 'b.fn.gearOn' : 'b.fn.gearOff')} onClick={() => setChPage('func')}>
+            {t('b.fn.tab')}<Show when={funcActive(c())}><i class="fndot" /></Show>
+          </button>
+        </div>
+        <PluginMeta plugin={plugin()} />
         <button class={['iconbtn cwkeys', { on: prefs().chanKeys }]} data-chan-keys aria-pressed={prefs().chanKeys ? 'true' : 'false'} aria-label={t('b.cw.keys')} title={t('b.cw.keysTip')}
           onClick={() => { const on = !prefs().chanKeys; setPref('chanKeys', on); say(t(on ? 'b.cw.keysOn' : 'b.cw.keysOff')); }}>
           <svg width="16" height="13" viewBox="0 0 16 13" aria-hidden="true"><rect x="1" y="1" width="14" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3" /><path d="M5.7 7.5V12M10.3 7.5V12" stroke="currentColor" stroke-width="1.1" /><path d="M4.4 1h2.6v6.5H4.4zM9 1h2.6v6.5H9z" fill="currentColor" /></svg>
         </button>
-        <button class="iconbtn" aria-label={t('b.cw.previewTitle')} title={t('b.cw.previewTitle')} onClick={() => audition(c().id, undefined, 0.9, true)}>▶</button>
-        <Show when={canShowPlugin(c().id)}><PluginChip id={c().id} /></Show>
+        <button class="smallbtn" title={t('b.cw.previewTitle')} onClick={() => audition(c().id, undefined, 0.9, true)}>{t('b.cw.preview')}</button>
       </div>
       <div class="tabbody">
         <Show when={chPage() === 'func'}><FunctionsPage channel={c} /></Show>
         <div style={{ display: chPage() === 'func' ? 'none' : 'contents' }}>
           <Show when={plugin()?.cid} keyed>
-            {_cid => <PluginBody id={c().id} plugin={plugin()} instrument />}
+            {_cid => <PluginBody id={c().id} plugin={plugin()} instrument chromeless />}
           </Show>
         </div>
         <Show when={prefs().chanKeys}>
@@ -81,8 +92,8 @@ function ChanTab(props: { c: Channel }) {
   );
 }
 
-/** The settings view of a plugin effect: the parameter list its Synkopa window
- * shows, with the bypass toggle the window's own header carries. */
+/** The settings view of a plugin effect: its parameter list, with the bypass
+ * toggle and the badge inline (the window's Plugin button is the header's tab). */
 function FxTab(props: { id: Id }) {
   const ff = () => findFx(props.id);
   return (
@@ -95,12 +106,12 @@ function FxTab(props: { id: Id }) {
               <button class={['pwr', { off: fx().bypass }]} title={fx().bypass ? t('c.fx.bypassOn') : t('c.fx.bypassOff')}
                 onPointerDown={e => { e.stopPropagation(); A.toggleBypass(fx().id); }} />
               <DeviceIcon d={fxDevice(fx())} size={18} />
-              <span class="ell" style={{ flex: 1, 'min-width': 0, font: '12px var(--sans)', color: 'var(--dim)' }}>{A.fxName(fx())} · {insName(got().m)}</span>
+              <span class="ell" style={{ flex: 'none', 'max-width': '40%', font: '12px var(--sans)', color: 'var(--dim)' }}>{A.fxName(fx())} · {insName(got().m)}</span>
               <Show when={fx().bypass}><span class="bypasstag">BYPASS</span></Show>
-              <PluginChip id={fx().id} />
+              <PluginMeta plugin={fx().plugin} />
             </div>
             <div class="tabbody">
-              <PluginBody id={fx().id} plugin={fx().plugin} />
+              <PluginBody id={fx().id} plugin={fx().plugin} chromeless />
             </div>
           </div>
         );

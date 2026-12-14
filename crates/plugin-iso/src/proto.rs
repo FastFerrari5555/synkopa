@@ -322,6 +322,11 @@ pub mod ctrl_op {
     /// — the plugin area in screen device pixels); `false` restores it.
     /// Error status when the window cannot flip (not embedded or not open).
     pub const SET_FLIPPED: u8 = 46;
+    /// {tag u64, docked u8}: the window lives inside the app's (`true`) or floats
+    /// as its own undecorated top level, still under Synkopa's header (`false`);
+    /// → {docked u8} the state it is in. Error status when it cannot dock
+    /// (not embedded or not open).
+    pub const SET_DOCKED: u8 = 47;
     /// No response; the worker exits after writing `FLAG_SHUT_DOWN`.
     pub const SHUTDOWN: u8 = 63;
 }
@@ -340,6 +345,9 @@ pub mod event_op {
     /// A flipped window moved: {tag u64, x i32, y i32, w i32, h i32} — where its
     /// settings panel should dock now (screen device pixels).
     pub const MOVED: u8 = 7;
+    /// The header's dock button: {tag u64, docked u8} — inside the app's window
+    /// or floating on its own (the window has already applied it).
+    pub const DOCK: u8 = 8;
 }
 
 /// The `CHAN` event's `what` — the app's `plugin-chan` names, serialized
@@ -526,6 +534,9 @@ pub enum EventOut<'a> {
     /// A flipped window moved: its settings panel's docking rect in screen
     /// device pixels.
     Moved(u64, [i32; 4]),
+    /// The header's dock button: the window docked into the app's or floated on
+    /// its own (it has already reparented).
+    Dock(u64, bool),
 }
 
 /// The `event_ring` message for `e` (the mirror of the host's `decode_event`).
@@ -537,6 +548,11 @@ pub fn put_event(m: &mut Vec<u8>, e: &EventOut<'_>) {
         }
         EventOut::Pin(tag, on) => {
             m.push(event_op::PIN);
+            put_u64(m, *tag);
+            m.push(*on as u8);
+        }
+        EventOut::Dock(tag, on) => {
+            m.push(event_op::DOCK);
             put_u64(m, *tag);
             m.push(*on as u8);
         }

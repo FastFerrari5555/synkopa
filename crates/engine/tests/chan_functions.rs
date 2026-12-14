@@ -544,3 +544,36 @@ fn live_mono_returns_to_the_key_still_held() {
     run_rt(&mut rt, secs(0.1));
     assert!(peak(&run_rt(&mut rt, secs(0.1)), 0.0, 0.1) < 1e-4);
 }
+
+#[test]
+fn a_transpose_change_mid_hold_releases_the_key_the_note_sounded() {
+    let (e, mut rt) = live("live-xpose", ChanFunc { transpose: 2, ..ChanFunc::default() });
+    e.midi_event(on(60)); // sounds 62
+    let x = run_rt(&mut rt, secs(0.3));
+    assert!(near(hz(&x, 0.1, 0.3), key_hz(62)), "{}", hz(&x, 0.1, 0.3));
+    // the knob moves while the key is held
+    let mut q = e.project();
+    let i = q.channels.iter().position(|c| c.func.transpose == 2).unwrap();
+    q.channels[i].func.transpose = 12;
+    e.apply(&[Op::PutChannel { channel: q.channels[i].clone(), index: None }], false, None).unwrap();
+    // the held note goes on sounding at the pitch it started (new notes take the new shift)
+    let x = run_rt(&mut rt, secs(0.3));
+    assert!(near(hz(&x, 0.1, 0.3), key_hz(62)), "{}", hz(&x, 0.1, 0.3));
+    e.midi_event(off(60)); // re-transposed now it would try 72 — it must let go of 62
+    run_rt(&mut rt, secs(0.4));
+    assert!(peak(&run_rt(&mut rt, secs(0.2)), 0.0, 0.2) < 1e-4, "the released note still rings");
+}
+
+#[test]
+fn a_transpose_change_mid_hold_releases_the_key_the_note_sounded_under_mono() {
+    let (e, mut rt) = live("live-xpose-mono", ChanFunc { transpose: 2, mono: true, ..ChanFunc::default() });
+    e.midi_event(on(60)); // sounds 62 through the mono slot
+    run_rt(&mut rt, secs(0.2));
+    let mut q = e.project();
+    let i = q.channels.iter().position(|c| c.func.transpose == 2).unwrap();
+    q.channels[i].func.transpose = 12;
+    e.apply(&[Op::PutChannel { channel: q.channels[i].clone(), index: None }], false, None).unwrap();
+    e.midi_event(off(60));
+    run_rt(&mut rt, secs(0.4));
+    assert!(peak(&run_rt(&mut rt, secs(0.2)), 0.0, 0.2) < 1e-4, "the released note still rings");
+}

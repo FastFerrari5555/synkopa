@@ -170,5 +170,9 @@ pub fn frame(
     w.u32(shared.iso_died());
     w.u32(shared.iso_restarts());
     w.u64(shared.iso_id());
+    // trailing: notes lost to full queues — plugin instruments' event schedules,
+    // remote workers' realtime rings
+    w.u32(shared.note_drops());
+    w.u32(shared.iso_dropped());
     w.0
 }

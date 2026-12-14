@@ -40,6 +40,9 @@ pub struct PlugInst {
     sounding: Vec<(u8, i32)>,
     /// Live key → note id (0 = up).
     live: [i32; 128],
+    /// Notes never queued because the schedule was full (telemetry; the audio
+    /// thread counts, it does not log).
+    dropped: u32,
     next_id: i32,
     pedal: bool,
     bl: Vec<f32>,
@@ -63,6 +66,7 @@ impl PlugInst {
             batch: Vec::with_capacity(MAX_INST_EVENTS),
             sounding: Vec::with_capacity(SOUNDING),
             live: [0; 128],
+            dropped: 0,
             next_id: 1,
             pedal: false,
             bl: vec![0.0; max_block.max(1)],
@@ -76,6 +80,11 @@ impl PlugInst {
         let id = self.next_id;
         self.next_id = if id == i32::MAX { 1 } else { id + 1 };
         id
+    }
+
+    /// Notes that never queued since the last drain (the schedule was full).
+    pub fn take_dropped(&mut self) -> u32 {
+        std::mem::take(&mut self.dropped)
     }
 
     /// Queues `msg` at absolute time `at`; `false` (and nothing queued) when the schedule is full.
@@ -94,6 +103,7 @@ impl PlugInst {
     #[allow(clippy::too_many_arguments)]
     pub fn note(&mut self, delay: u32, len: u32, key: u8, vel: f32, dest: Dest, route: f32, fine: f32) {
         if self.pending.len() + 2 > self.pending.capacity() {
+            self.dropped += 1;
             return;
         }
         let id = self.new_id();
@@ -109,6 +119,7 @@ impl PlugInst {
     pub fn key_down(&mut self, key: u8, vel: f32, dest: Dest) {
         let k = key as usize & 127;
         if self.pending.len() + 2 > self.pending.capacity() {
+            self.dropped += 1;
             return;
         }
         if self.live[k] != 0 {
@@ -305,6 +316,11 @@ impl PlugBank {
         if let Some(s) = self.get(chan) {
             s.key_up(key);
         }
+    }
+
+    /// Notes that never queued anywhere since the last drain (full schedules).
+    pub fn take_dropped(&mut self) -> u32 {
+        self.insts.iter_mut().map(|s| s.take_dropped()).sum()
     }
 
     pub fn sustain(&mut self, down: bool) {

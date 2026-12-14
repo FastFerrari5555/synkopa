@@ -416,6 +416,11 @@ fn install_window_handlers(w: &std::rc::Rc<wave_plugin_windows::Service>, shm: *
         put_event(&mut m, &EventOut::Pin(tag, pinned));
         push_event(shm, &m);
     }));
+    w.set_dock_handler(std::rc::Rc::new(move |tag, docked| {
+        let mut m = Vec::new();
+        put_event(&mut m, &EventOut::Dock(tag, docked));
+        push_event(shm, &m);
+    }));
     w.set_keys_to_plugin_handler(std::rc::Rc::new(move |tag, on| {
         let mut m = Vec::new();
         put_event(&mut m, &EventOut::KeysToPlugin(tag, on));
@@ -559,6 +564,15 @@ fn run_ctrl(
                     (0, v)
                 }
                 None => (1, b"no flippable window".to_vec()),
+            }
+        }
+        ctrl_op::SET_DOCKED => {
+            let (Some(tag), Some(docked)) = (r.u64(), r.u8()) else {
+                return (1, b"short message".to_vec());
+            };
+            match windows.as_ref().and_then(|w| w.set_docked(tag, docked != 0).ok().flatten()) {
+                Some(d) => (0, one(d)),
+                None => (1, b"window cannot dock".to_vec()),
             }
         }
         ctrl_op::LATENCY => (0, latency(handle).to_le_bytes().to_vec()),
