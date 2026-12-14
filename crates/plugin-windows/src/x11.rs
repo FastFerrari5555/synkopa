@@ -124,10 +124,14 @@ struct Win {
     /// `embed` and the borders are unmapped, and `saved` holds the full size.
     flipped: Cell<bool>,
     saved: Cell<(u32, u32)>,
-    /// The settings view's window while an undocked window is flipped: the app's
-    /// plugtab webview reparented into the frame at the plugin's place — the pair
-    /// is one OS window by construction (the frame stays the top level). 0: none.
+    /// The settings view's window while an undocked window is flipped — the
+    /// toplevel the header's stand-in lives in (the frame waits unmapped). 0: none.
     host: Cell<XWindow>,
+    /// The header's disposable copy inside `host` while an undocked window is
+    /// flipped: clicks on it drive this window's state like the real header's —
+    /// which never leaves the frame, so a settings window that dies takes only
+    /// the copy. 0: none.
+    header2: Cell<XWindow>,
 }
 
 /// A move/resize the window manager cannot do — an embedded (child) window's
@@ -470,6 +474,7 @@ fn make_window(
         flipped: Cell::new(false),
         saved: Cell::new((fw, fh)),
         host: Cell::new(0),
+        header2: Cell::new(0),
     });
     w.state.embed.set(embed as isize);
     // the dock button exists where the window can leave the app's (embedded only)
@@ -490,7 +495,10 @@ pub(crate) fn embed_handle(frame: isize) -> isize {
 pub(crate) fn destroy_window(frame: isize) {
     let Some(c) = CONN.with(|c| c.borrow().clone()) else { return };
     let removed = c.windows.borrow_mut().remove(&(frame as XWindow));
-    if removed.is_some() {
+    if let Some(w) = &removed {
+        if w.host.get() != 0 {
+            let _ = c.conn.destroy_window(w.host.get());
+        }
         let _ = c.conn.destroy_window(frame as XWindow);
         let _ = c.conn.flush();
     }
@@ -499,6 +507,11 @@ pub(crate) fn destroy_window(frame: isize) {
 
 pub(crate) fn show_window(frame: isize) {
     with_win(frame, |c, w| {
+        // a flipped floating window's header is off in the settings window: the
+        // window's own view shows first
+        if w.flipped.get() {
+            flip(c, w, false);
+        }
         let x = &c.conn;
         let _ = x.map_window(w.frame);
         let _ = x.configure_window(w.frame, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
@@ -514,6 +527,9 @@ pub(crate) fn show_window(frame: isize) {
 /// Hide the window (unmapped; it stays open, its plugin keeps running).
 pub(crate) fn hide_window(frame: isize) {
     with_win(frame, |c, w| {
+        if w.flipped.get() {
+            flip(c, w, false);
+        }
         let _ = c.conn.unmap_window(w.frame);
         let _ = c.conn.flush();
     });
@@ -522,6 +538,9 @@ pub(crate) fn hide_window(frame: isize) {
 /// Put the window's top-left corner at (`x`, `y`) on the screen.
 pub(crate) fn move_window(frame: isize, x: i32, y: i32) {
     with_win(frame, |c, w| {
+        // while flipped a floating window's header rides in the settings window:
+        // the window to move is the host's, the frame follows on the way back
+        let win = if w.host.get() != 0 { w.host.get() } else { w.frame };
         // a child's coordinates are its parent's: translate the screen point
         let (x, y) = if w.docked.get() {
             c.conn
@@ -533,7 +552,7 @@ pub(crate) fn move_window(frame: isize, x: i32, y: i32) {
         } else {
             (x, y)
         };
-        let _ = c.conn.configure_window(w.frame, &ConfigureWindowAux::new().x(x).y(y));
+        let _ = c.conn.configure_window(win, &ConfigureWindowAux::new().x(x).y(y));
         let _ = c.conn.flush();
     });
 }
@@ -548,8 +567,10 @@ fn body_rect(c: &Conn, w: &Win) -> Option<(i32, i32, i32, i32)> {
 
 /// Collapse the window to its header (`true`) or restore its plugin area
 /// (`false`) — `set_flipped`'s heart, shared with the dock's unflip. The collapse
-/// is the docked case: a floating window keeps its size — the settings view is a
-/// window reparented into it at the plugin's place (`w.host`).
+/// is the docked case: a floating window instead hands its place to the settings
+/// view's window (`w.host`) — the frame waits unmapped with the plugin inside,
+/// and a stand-in header (`w.header2`) rides the settings window's top band so
+/// the pair looks and works as one.
 fn flip(c: &Rc<Conn>, w: &Rc<Win>, on: bool) {
     let x = &c.conn;
     let hh = header_height(c);
@@ -557,43 +578,101 @@ fn flip(c: &Rc<Conn>, w: &Rc<Win>, on: bool) {
     w.state.header.borrow_mut().flipped = on;
     if on {
         w.saved.set(w.size.get());
-        // `embed` stays mapped: the collapse clips it out of view (children cannot
-        // draw outside their parent), or the settings window covers it. Unmapping
-        // it would tear the plugin's surface down — its rebuild on the way back is
-        // the seconds the plugin view used to take.
-        for b in &w.borders {
-            let _ = x.unmap_window(*b);
-        }
         if w.docked.get() {
+            // `embed` stays mapped: the collapse clips it out of view (children
+            // cannot draw outside their parent). Unmapping it would tear the
+            // plugin's surface down — its rebuild is the lag unflip used to pay.
+            for b in &w.borders {
+                let _ = x.unmap_window(*b);
+            }
             let (fw, _) = w.size.get();
             let _ = x.configure_window(w.frame, &ConfigureWindowAux::new().height(hh));
             w.size.set((fw, hh));
+        } else {
+            header_in(c, w);
+            let _ = x.unmap_window(w.frame);
         }
     } else {
-        // the settings window inside a floating frame is unmapped first — the UI
-        // destroys it right after; a child dies with its parent, not the reverse
-        let host = w.host.replace(0);
-        if host != 0 {
-            let _ = x.unmap_window(host);
-        }
         if w.docked.get() {
             let (fw, sh) = (w.size.get().0, w.saved.get().1);
             let _ = x.configure_window(w.frame, &ConfigureWindowAux::new().height(sh));
             w.size.set((fw, sh));
             // no `layout`: embed and borders kept their frame-relative places — a
             // Resized would only make the plugin lay out at the size it already is
-        }
-        for b in &w.borders {
-            let _ = x.map_window(*b);
+            for b in &w.borders {
+                let _ = x.map_window(*b);
+            }
+        } else {
+            // the header's copy goes first, then the frame takes the settings
+            // window's place — a child dies with its parent, not the reverse
+            let h2 = w.header2.replace(0);
+            if h2 != 0 {
+                let _ = x.destroy_window(h2);
+            }
+            let host = w.host.replace(0);
+            if host != 0 {
+                if let Some(at) = x
+                    .translate_coordinates(host, c.root, 0, 0)
+                    .ok()
+                    .and_then(|t| t.reply().ok())
+                    .map(|t| (i32::from(t.dst_x), i32::from(t.dst_y)))
+                {
+                    let _ = x.configure_window(w.frame, &ConfigureWindowAux::new().x(at.0).y(at.1));
+                }
+                // out of sight until the UI destroys it — no orphan settings window
+                let _ = x.unmap_window(host);
+            }
+            let _ = x.map_window(w.frame);
         }
     }
     paint(c, w);
     let _ = x.flush();
 }
 
+/// The header's stand-in inside the settings window (`w.host`): a copy at its top
+/// band that drives the same window state — the real header stays safe in the
+/// frame while the settings window is alive.
+fn header_in(c: &Conn, w: &Rc<Win>) {
+    let (host, (fw, _)) = (w.host.get(), w.size.get());
+    if host == 0 || w.header2.get() != 0 {
+        return;
+    }
+    let x = &c.conn;
+    let hh = header_height(c);
+    let Ok(h2) = x.generate_id() else { return };
+    let ok = x
+        .create_window(
+            x11rb::COPY_DEPTH_FROM_PARENT,
+            h2,
+            host,
+            0,
+            0,
+            fw as u16,
+            hh as u16,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            x11rb::COPY_FROM_PARENT,
+            &CreateWindowAux::new().background_pixel(FRAME_BG).event_mask(
+                EventMask::EXPOSURE
+                    | EventMask::BUTTON_PRESS
+                    | EventMask::BUTTON_RELEASE
+                    | EventMask::POINTER_MOTION
+                    | EventMask::LEAVE_WINDOW,
+            ),
+        )
+        .is_ok();
+    if !ok {
+        return;
+    }
+    let _ = x.configure_window(h2, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
+    let _ = x.map_window(h2);
+    w.header2.set(h2);
+    paint(c, w);
+}
+
 /// Collapse the window to its header (`true`) or restore its plugin area
-/// (`false`). For a floating window `host` is the settings view's own window: it
-/// reparents into the frame at the plugin's place — one OS window that moves,
+/// (`false`). For a floating window `host` is the settings view's own window: the
+/// frame unmaps and the header's stand-in rides it — one OS window that moves,
 /// snaps and closes as one (0: none yet — it slips in when it appears).
 /// `None`: the window cannot flip (not embedded).
 pub(crate) fn set_flipped(frame: isize, on: bool, host: XWindow) -> Option<crate::service::Flip> {
@@ -604,29 +683,20 @@ pub(crate) fn set_flipped(frame: isize, on: bool, host: XWindow) -> Option<crate
         // the settings window gets the frame's own rect — before any change
         let outer = frame_rect(c, w)?;
         if on {
+            if !w.docked.get() && host != 0 && host != w.host.get() {
+                w.host.set(host);
+                if w.flipped.get() {
+                    // already flipped — the window arrived late: the header joins it now
+                    header_in(c, w);
+                }
+            }
             if !w.flipped.get() {
                 flip(c, w, true);
-            }
-            if !w.docked.get() && host != 0 && host != w.host.get() {
-                let (hh, b) = (header_height(c), w.border.get());
-                let (fw, fh) = w.size.get();
-                let _ = c.conn.reparent_window(host, w.frame, b as i16, hh as i16);
-                // above the embed it covers — a reparent does not promise the top
-                let _ = c.conn.configure_window(
-                    host,
-                    &ConfigureWindowAux::new()
-                        .width(fw.saturating_sub(2 * b).max(1))
-                        .height(fh.saturating_sub(hh + b).max(1))
-                        .stack_mode(StackMode::ABOVE),
-                );
-                let _ = c.conn.map_window(host);
-                let _ = c.conn.flush();
-                w.host.set(host);
             }
         } else if w.flipped.get() {
             flip(c, w, false);
         }
-        body_rect(c, w).map(|r| crate::service::Flip { rect: r, frame: outer, docked: w.docked.get() })
+        body_rect(c, w).map(|r| crate::service::Flip { rect: r, frame: outer, docked: w.docked.get(), hh: header_height(c) as i32 })
     })
     .flatten()
 }
@@ -871,18 +941,23 @@ fn paint(c: &Conn, w: &Win) {
     let mut y = 0;
     while y < h as usize {
         let n = rows_per.min(h as usize - y);
-        let _ = c.conn.put_image(
-            ImageFormat::Z_PIXMAP,
-            w.header,
-            c.gc,
-            fw as u16,
-            n as u16,
-            0,
-            y as i16,
-            0,
-            c.depth,
-            &bytes[y * row..(y + n) * row],
-        );
+        for win in [w.header, w.header2.get()] {
+            if win == 0 {
+                continue;
+            }
+            let _ = c.conn.put_image(
+                ImageFormat::Z_PIXMAP,
+                win,
+                c.gc,
+                fw as u16,
+                n as u16,
+                0,
+                y as i16,
+                0,
+                c.depth,
+                &bytes[y * row..(y + n) * row],
+            );
+        }
         y += n;
     }
 }
@@ -954,8 +1029,8 @@ fn resize_edge(w: &Win, which: Option<usize>, x: i32, y: i32) -> Option<u32> {
 fn wm_drag(c: &Conn, w: &Win, root_x: i16, root_y: i16, direction: u32) {
     let _ = c.conn.ungrab_pointer(CURRENT_TIME);
     // the toplevel the manager moves: the frame itself, or the settings window
-    // it rides in while flipped (the pair moves as one)
-    let top = w.frame;
+    // its header rides in while flipped (the pair moves as one)
+    let top = if w.host.get() != 0 { w.host.get() } else { w.frame };
     let msg = ClientMessageEvent::new(32, top, c.atoms._NET_WM_MOVERESIZE, [root_x as u32, root_y as u32, direction, 1, 1]);
     let _ = c.conn.send_event(false, c.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, msg);
 }
@@ -1046,15 +1121,29 @@ fn mods_of(state: KeyButMask) -> crate::Mods {
 fn frame_of(c: &Conn, window: XWindow) -> Option<Rc<Win>> {
     let ws = c.windows.borrow();
     ws.get(&window).cloned().or_else(|| {
-        ws.values().find(|w| w.header == window || w.embed == window || w.borders.contains(&window) || w.client.get() == window).cloned()
+        ws.values()
+            .find(|w| {
+                w.header == window
+                    || w.header2.get() == window
+                    || w.embed == window
+                    || w.borders.contains(&window)
+                    || w.client.get() == window
+            })
+            .cloned()
     })
+}
+
+/// The press came on `w`'s header — the real one or its copy inside the settings
+/// window (`header2`, while an undocked window is flipped).
+fn on_header(w: &Win, win: XWindow) -> bool {
+    win == w.header || win == w.header2.get()
 }
 
 fn dispatch(c: &Rc<Conn>, event: Event) {
     let a = &c.atoms;
     match event {
         Event::Expose(e) if e.count == 0 => {
-            if let Some(w) = frame_of(c, e.window).filter(|w| w.header == e.window) {
+            if let Some(w) = frame_of(c, e.window).filter(|w| on_header(w, e.window)) {
                 paint(c, &w);
             }
         }
@@ -1083,14 +1172,14 @@ fn dispatch(c: &Rc<Conn>, event: Event) {
         }
         // the wheel over the header: X11 reports it as buttons 4 (up) and 5 (down)
         Event::ButtonPress(e) if e.detail == 4 || e.detail == 5 => {
-            let Some(w) = frame_of(c, e.event).filter(|w| w.header == e.event) else { return };
+            let Some(w) = frame_of(c, e.event).filter(|w| on_header(w, e.event)) else { return };
             let fine = u16::from(e.state) & u16::from(KeyButMask::SHIFT) != 0;
             if w.state.wheel(w.size.get().0, i32::from(e.event_x), i32::from(e.event_y), scale_of(c.dpi.get()), e.detail == 4, fine) {
                 paint(c, &w);
             }
         }
         Event::ButtonPress(e) if e.detail == 2 || e.detail == 3 => {
-            let Some(w) = frame_of(c, e.event).filter(|w| w.header == e.event) else { return };
+            let Some(w) = frame_of(c, e.event).filter(|w| on_header(w, e.event)) else { return };
             let button = if e.detail == 2 { Button::Middle } else { Button::Right };
             w.state.pointer_down(
                 w.size.get().0,
@@ -1123,7 +1212,7 @@ fn dispatch(c: &Rc<Conn>, event: Event) {
                 }
                 return;
             }
-            if e.event != w.header {
+            if !on_header(&w, e.event) {
                 return;
             }
             // a docked window is its own top level inside the app's: a click raises and
@@ -1141,7 +1230,7 @@ fn dispatch(c: &Rc<Conn>, event: Event) {
         }
         Event::ButtonRelease(e) if e.detail == 1 => {
             c.drag.borrow_mut().take();
-            let Some(w) = frame_of(c, e.event).filter(|w| w.header == e.event) else { return };
+            let Some(w) = frame_of(c, e.event).filter(|w| on_header(w, e.event)) else { return };
             // the header's top-left corner on the screen
             let origin = (i32::from(e.root_x) - i32::from(e.event_x), i32::from(e.root_y) - i32::from(e.event_y));
             let clicked = w.state.pointer_up(w.size.get().0, i32::from(e.event_x), i32::from(e.event_y), scale_of(c.dpi.get()), origin);
@@ -1160,7 +1249,7 @@ fn dispatch(c: &Rc<Conn>, event: Event) {
                     drag_to(c, &w, i32::from(e.root_x), i32::from(e.root_y));
                     return;
                 }
-                if w.header != e.event {
+                if !on_header(&w, e.event) {
                     return;
                 }
                 let (x, y) = (i32::from(e.event_x), i32::from(e.event_y));

@@ -198,10 +198,13 @@ pub struct Flip {
     /// The rect the plugin's area covered (x, y, width, height, screen device pixels).
     pub rect: (i32, i32, i32, i32),
     /// The frame's own rect before the flip — a floating window's settings view
-    /// opens at this rect, then embeds inside the frame at the plugin's place.
+    /// is a window of exactly this size, the header's stand-in on its top band.
     pub frame: (i32, i32, i32, i32),
     /// Whether the window is docked in the app's.
     pub docked: bool,
+    /// The header's height (screen device pixels) — the band the header's
+    /// stand-in covers inside the settings window; the view keeps clear of it.
+    pub hh: i32,
 }
 
 /// How a window should be created.
