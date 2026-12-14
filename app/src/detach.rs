@@ -31,8 +31,8 @@ const DETACHED: &str = "detached-";
 const PANELS: [&str; 3] = ["rack", "roll", "mix"];
 
 /// The panel a `window.open` asks a window for: only the blank page of a known panel becomes one.
-/// `plugtab-<id>` is an undocked plugin window's settings view — a bare panel glued under the
-/// plugin window's own header, one per plugin window (`id`: its window tag).
+/// `plugtab-<id>` is an undocked plugin window's settings view — a bare window in the plugin
+/// window's place, its header riding the top band; one per plugin window (`id`: its window tag).
 fn panel_of(url: &Url) -> Option<String> {
     if url.scheme() != "about" || url.path() != "blank" || url.query().is_some() {
         return None;
@@ -67,25 +67,37 @@ pub fn close_detached(app: AppHandle, id: String) {
     }
 }
 
-/// The settings window's X11 window — it reparents into an undocked plugin window's
-/// frame while flipped, so the pair is one OS window (0: no such window or not on X11 —
+/// The settings window's X11 window — an undocked plugin window's header stand-in
+/// lives in it while flipped, so the pair is one OS window (0: no such window or not on X11 —
 /// the same `owner_xid` the plugin windows' embed parent comes from).
 #[cfg(target_os = "linux")]
 pub fn plugtab_xid(app: &AppHandle, tag: u64) -> u32 {
     app.get_webview_window(&plugtab_label(tag)).and_then(|w| crate::plugin_loop::owner_xid(&w)).map(|x| x as u32).unwrap_or(0)
 }
 
-/// Plugin-window embedding is X11-only — a settings window to embed into a frame
-/// exists only there.
+/// Plugin-window embedding is X11-only — a settings window that hosts a plugin
+/// window's header exists only there.
 #[cfg(not(target_os = "linux"))]
 pub fn plugtab_xid(_app: &AppHandle, _tag: u64) -> u32 {
     0
 }
 
-/// The settings-view window just built embeds into the plugin window's frame at the
-/// plugin's place (x11 `set_flipped`): attach it the moment it exists — its XID is
-/// surely realized here, where a lookup after `window.open` returns could still race
-/// the window's creation. `false`: nowhere to attach — it stays a bare window then.
+/// The plugin window `tag` on the screen (device pixels) — the rect its settings-view
+/// window takes: the webview hands a new window no size or place on Linux (wry's
+/// features are empty there), so the window gets them here, before it shows.
+fn plugtab_rect(app: &AppHandle, tag: u64) -> Option<(i32, i32, i32, i32)> {
+    let state = app.try_state::<std::sync::Arc<crate::App>>()?;
+    if let Some(r) = state.plugins.remote_handle(tag) {
+        return r.window_rect(tag).ok().flatten();
+    }
+    app.try_state::<wave_plugin_windows::Service>()?.window_rect(tag)
+}
+
+/// The settings-view window just built takes the plugin window's place (x11
+/// `set_flipped`: the header's stand-in joins it, the plugin window hides): attach it
+/// the moment it exists — its XID is surely realized here, where a lookup after
+/// `window.open` returns could still race the window's creation. `false`: nowhere to
+/// attach — it stays a bare window then.
 #[cfg(target_os = "linux")]
 fn attach_plugtab(app: &AppHandle, tag: u64, window: &tauri::WebviewWindow) -> bool {
     let Some(host) = crate::plugin_loop::owner_xid(window).map(|x| x as u32) else { return false };
@@ -193,9 +205,21 @@ pub fn new_window(app: &AppHandle, url: Url, features: NewWindowFeatures) -> New
             let _ = w.set_title(&title);
         });
     // a settings view's window is a bare panel: no frame of its own (the plugin window's
-    // header above it is the title bar), not its own size or a taskbar entry
-    let builder =
-        if plugtab { builder.decorations(false).resizable(false).skip_taskbar(true).min_inner_size(120.0, 40.0) } else { builder };
+    // header in its top band is the title bar), no taskbar entry, and exactly the plugin
+    // window's rect (min = max: the window manager offers no resize)
+    let builder = if plugtab {
+        let scale = app.get_webview_window("main").and_then(|m| m.scale_factor().ok()).filter(|s| *s > 0.0).unwrap_or(1.0);
+        let builder = builder.decorations(false).skip_taskbar(true);
+        match plugtab_rect(app, panel[8..].parse().unwrap_or(0)) {
+            Some((x, y, w, h)) => {
+                let l = |v: i32| f64::from(v) / scale;
+                builder.position(l(x), l(y)).inner_size(l(w), l(h)).min_inner_size(l(w), l(h)).max_inner_size(l(w), l(h))
+            }
+            None => builder.min_inner_size(120.0, 40.0),
+        }
+    } else {
+        builder
+    };
     // Windows / Linux: owned by the main window, so it minimizes and restores with it and stays
     // in front of it on the same monitor. Not on macOS, where a child window is dragged along
     // with its parent and could not be left on another screen.
@@ -212,10 +236,12 @@ pub fn new_window(app: &AppHandle, url: Url, features: NewWindowFeatures) -> New
     };
     match builder.build() {
         Ok(window) => {
-            // a plugtab embeds into the plugin window's frame the moment it exists —
-            // a window that attached takes its place inside the frame, not a screen corner
-            let embedded = plugtab && attach_plugtab(app, panel[8..].parse().unwrap_or(0), &window);
-            if let (Some(p), false) = (page_at, embedded) {
+            // a plugtab takes the plugin window's place the moment it exists (it was
+            // built at that window's rect): no remembered corner to go to
+            if plugtab {
+                attach_plugtab(app, panel[8..].parse().unwrap_or(0), &window);
+            }
+            if let (Some(p), false) = (page_at, plugtab) {
                 let monitors = screens(app);
                 // no monitor list (an odd platform): trust the place rather than move it
                 if monitors.is_empty() || reachable(p.x, p.y, width, &monitors) {

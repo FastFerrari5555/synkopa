@@ -179,13 +179,14 @@ pub fn set_state(h: &AppHandle, id: u64, strip: Option<StripDto>) -> Result<(), 
 /// The `plugin_editor_flip` answer: `rect` is the settings panel's place — for a docked
 /// window, logical client coordinates (the UI docks a DOM panel there); for an undocked
 /// one (`screen`), the window's own rect in logical screen coordinates — its settings
-/// view is a window of exactly that size, the frame reparented over its top `hh`.
+/// view is a window of exactly that size (detach.rs places it), the header's stand-in
+/// over its top `hh` — device pixels: the view converts with its own pixel ratio.
 pub fn flip_reply(main: &MainArea, rect: (i32, i32, i32, i32), frame: (i32, i32, i32, i32), docked: bool, hh: i32) -> Value {
     if docked {
         json!({ "rect": main.to_logical(rect.0, rect.1, rect.2, rect.3), "view": { "w": main.w, "h": main.h } })
     } else {
         let r = |v: i32| f64::from(v) / main.scale;
-        json!({ "screen": true, "rect": { "x": r(frame.0), "y": r(frame.1), "w": r(frame.2), "h": r(frame.3) }, "hh": r(hh), "view": { "w": main.w, "h": main.h } })
+        json!({ "screen": true, "rect": { "x": r(frame.0), "y": r(frame.1), "w": r(frame.2), "h": r(frame.3) }, "hh": hh, "view": { "w": main.w, "h": main.h } })
     }
 }
 
