@@ -557,7 +557,10 @@ fn flip(c: &Rc<Conn>, w: &Rc<Win>, on: bool) {
     w.state.header.borrow_mut().flipped = on;
     if on {
         w.saved.set(w.size.get());
-        let _ = x.unmap_window(w.embed);
+        // `embed` stays mapped: the collapse clips it out of view (children cannot
+        // draw outside their parent), or the settings window covers it. Unmapping
+        // it would tear the plugin's surface down — its rebuild on the way back is
+        // the seconds the plugin view used to take.
         for b in &w.borders {
             let _ = x.unmap_window(*b);
         }
@@ -568,13 +571,10 @@ fn flip(c: &Rc<Conn>, w: &Rc<Win>, on: bool) {
         }
     } else {
         // the settings window inside a floating frame is unmapped first — the UI
-        // destroys it right after; a child dies with its parent, not the reverse.
-        // The keyboard's focus (a reparented window is no toplevel the manager
-        // could focus — set_flipped handed it the focus) goes back to the app's.
+        // destroys it right after; a child dies with its parent, not the reverse
         let host = w.host.replace(0);
         if host != 0 {
             let _ = x.unmap_window(host);
-            let _ = x.set_input_focus(InputFocus::PARENT, w.parent, CURRENT_TIME);
         }
         if w.docked.get() {
             let (fw, sh) = (w.size.get().0, w.saved.get().1);
@@ -583,7 +583,6 @@ fn flip(c: &Rc<Conn>, w: &Rc<Win>, on: bool) {
             // no `layout`: embed and borders kept their frame-relative places — a
             // Resized would only make the plugin lay out at the size it already is
         }
-        let _ = x.map_window(w.embed);
         for b in &w.borders {
             let _ = x.map_window(*b);
         }
@@ -617,9 +616,6 @@ pub(crate) fn set_flipped(frame: isize, on: bool, host: XWindow) -> Option<crate
                     &ConfigureWindowAux::new().width(fw.saturating_sub(2 * b).max(1)).height(fh.saturating_sub(hh + b).max(1)),
                 );
                 let _ = c.conn.map_window(host);
-                // a reparented window is no toplevel the manager would focus: hand the
-                // settings view the keyboard itself (RevertToParent frees it on its death)
-                let _ = c.conn.set_input_focus(InputFocus::PARENT, host, CURRENT_TIME);
                 let _ = c.conn.flush();
                 w.host.set(host);
             }

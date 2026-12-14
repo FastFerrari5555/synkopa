@@ -24,7 +24,12 @@ const BLOCKED = ['pointerdown', 'mousedown', 'pointerup', 'click', 'dblclick', '
  * `rect` is the plugin area's rect — where the window sits until it embeds inside
  * the frame (and where a standalone one belongs if it never does). */
 export function openOsTab(id: Id, rect: LogicalRect, gone: (id: Id) => void): boolean {
-  if (pops.has(id)) return true;
+  const old = pops.get(id);
+  if (old) {
+    if (!old.w.closed) return true;
+    // a window that died silently (the poll has not swept it yet): reuse is a no-show
+    drop(id);
+  }
   let w: Window | null = null;
   try {
     w = window.open('about:blank#plugtab-' + id, 'synkopa-plugtab-' + id,
