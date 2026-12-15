@@ -757,13 +757,15 @@ select option { background: var(--bg4); color: var(--fg); }
 /* the settings panel docked under a tab-flipped plugin window's native header:
    square edges so it reads as the same window's body, not a second window */
 .plugtab { border-radius: 0; border-top: 0; }
-/* its title bar is the plugin window's own header (the undocked window's stand-in
-   header paints the same 42px / 38px layout natively) */
-.plugtab .winhd.plughd { height: 42px; gap: 2px; padding: 0 4px 0 12px; background: var(--bg5); }
-.plugtab .winhd.plughd .title { font-size: 13px; }
-.plugtab .winhd.plughd .iconbtn, .plugtab .winhd.plughd .closebtn { width: 38px; height: 42px; border-radius: 0; }
-.plugtab .winhd.plughd .iconbtn.on { color: var(--blue-hi); }
-.plugtab .winhd.plughd .closebtn:hover { color: var(--red); }
+/* its title bar is the plugin window's own header — the same colors header.rs
+   paints (its constants, which predate the tokens drifting, not the tokens) */
+.win.plugtab > .winhd.plughd { height: 42px; gap: 2px; padding: 0 4px 0 12px; background: #171b21; border-bottom-color: #0a0c0f; }
+.plugtab .winhd.plughd .title { font-size: 13px; color: #d5dae2; }
+.plugtab .winhd.plughd .sub { margin-left: 6px; font-size: 13px; color: #7d8592; }
+.plugtab .winhd.plughd .iconbtn, .plugtab .winhd.plughd .closebtn { width: 38px; height: 42px; border-radius: 0; color: #9aa2ad; }
+.plugtab .winhd.plughd .iconbtn:hover, .plugtab .winhd.plughd .closebtn:hover { background: #252b34; color: #f2f4f7; }
+.plugtab .winhd.plughd .iconbtn.on { color: #4f8ef7; }
+.plugtab .winhd.plughd .closebtn:hover { background: #e05263; }
 .plugtab .tabpanel { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .plugtab .tabtools { flex: none; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 8px 0 10px; background: var(--bg5); border-bottom: 1px solid var(--sep); }
 .plugtab .tabtools .seg { flex: none; }

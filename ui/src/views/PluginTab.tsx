@@ -14,25 +14,36 @@ import { prefs, setPref } from '../state/prefs';
 import { say } from '../state/ui';
 import { be } from '../api/backend';
 import { chanChoice, flipToPlugin, isFlipped, moveTab, pinTab, tabFlippedIds, tabFront, tabMoved, tabPinned, tabRect, tabZ } from '../state/pluginHeader';
-import { closeEditor } from '../state/pluginWindows';
+import { closeEditor, pluginLabel } from '../state/pluginWindows';
 import { osTabHosts } from '../state/plugTab';
 import { Portal, registerDelegatedRoot, unregisterDelegatedRoot } from '@solidjs/web';
 import { captureOn, onCleanup } from '../lib/reactive';
 import { moveWindow } from '../ui/drag';
-import { Icon, ICONS } from '../ui/icons';
-import { FLOAT_ICON } from '../state/docking';
 import { InsertPicker } from '../ui/InsertPicker';
 import { PianoKeys } from '../ui/PianoKeys';
 import { PanelBoundary } from '../ui/PanelBoundary';
 import { MixControl, PluginBody } from './FxWindow';
-import { channelDevice, DeviceIcon, fxDevice } from '../ui/deviceIcons';
+import { DeviceIcon, fxDevice } from '../ui/deviceIcons';
 import { FunctionsPage, funcActive, funcRange } from './ChannelFunc';
 import { ChannelHeadStrip, ChannelTransposeKnob, chPage, setChPage } from './ChannelWindow';
 import * as A from '../state/actions';
 import { PLUGIN_FORMAT_LABEL, type Channel, type Id, type PluginRef } from '../api/types';
 
-/** The header's pin (a pushpin, like the native one draws). */
-const PIN_ICON = 'M9.5 3h5 M12 3.5V9 M8.5 9.5L6 14h12l-2.5-4.5 M12 14v7';
+/** The header's buttons, as the native plugin header draws them (`header.rs`): the
+ * plugin view's play triangle, the settings cog, the dock arrow into a window, the
+ * pushpin, the cross — filled shapes at 15 px in 38 px cells. */
+const HD_PLAY = 'M4.9 3.6 L4.9 20.4 L19.1 12 Z';
+const HD_GEAR = 'M12 2.7l1.5 2.2 2.6-.7 1.2 2.4 2.7.7-.7 2.6L21 12l-1.6 2.1.7 2.6-2.7.7-1.2 2.4-2.6-.7L12 21.3l-1.5-2.2-2.6.7-1.2-2.4-2.7-.7.7-2.6L3 12l1.6-2.1-.7-2.6 2.7-.7 1.2-2.4 2.6.7z M12 9.1a2.9 2.9 0 1 0 0 5.8 2.9 2.9 0 0 0 0-5.8z';
+const HD_DOCK = 'M11.4 11.4 L7.8 16.2 M7.8 13.4 V16.2 H10.6';
+const HD_DOCK_BOX = 'M4.4 5.9h15.2v12.3H4.4z';
+const HD_PIN = 'M12 5.4a3.5 3.5 0 1 0 .01 0z M9.1 11.2h5.8l-1.9 5h-2z M11.4 16.2h1.2v2.3h-1.2z';
+const HD_CROSS = 'M7.6 7.6 L16.4 16.4 M16.4 7.6 L7.6 16.4';
+const HdGlyph = (p: { d: string; box?: string; sw?: number }) => (
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={p.sw ?? 0} stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d={p.d} fill={p.sw ? 'none' : 'currentColor'} stroke={p.sw ? 'currentColor' : 'none'} />
+    {p.box ? <path d={p.box} fill="none" stroke="currentColor" stroke-width="1.3" /> : null}
+  </svg>
+);
 
 /** One settings panel per tab-flipped plugin window: a DOM panel docked in the app's
  * window when the plugin window is docked, or the same component portaled into a bare
@@ -50,22 +61,19 @@ export function PluginTabs() {
 
 function PluginTab(props: { id: Id }) {
   const r = () => tabRect(props.id);
-  // the window's own title bar: the plugin's icon and name, then the plugin
-  // view, float and close buttons — like every floating panel's `.winhd`
-  const title = () => chanById(props.id)?.name ?? (findFx(props.id) ? A.fxName(findFx(props.id)!.f) : '');
-  const dev = () => { const c = chanById(props.id); return c ? channelDevice(c) : (findFx(props.id) ? fxDevice(findFx(props.id)!.f) : null); };
+  // the window's own title bar: the plugin's name and kind, the channel's strip,
+  // then the header's buttons in its order — the undocked window's stand-in
+  // header draws the same layout natively, so docked and floating flips look alike
+  const label = () => pluginLabel(props.id);
   const move = (e: PointerEvent) => moveWindow(e, () => r()!, (x, y) => moveTab(props.id, x, y), () => tabMoved(props.id));
   return (
     <Show when={r() && isFlipped(props.id)}>
       <div class="win plugtab" data-plugtab={props.id}
         ref={captureOn('pointerdown', () => tabFront(props.id))}
         style={{ left: r()!.x + 'px', top: r()!.y + 'px', width: r()!.w + 'px', height: r()!.h + 'px', 'z-index': tabZ(props.id) }}>
-        {/* the bar the plugin window's own header carries: icon and title, the channel's
-            strip, then its buttons in its order — the undocked window's stand-in header
-            draws the same layout natively, so docked and floating flips look alike */}
         <div class="winhd plughd" onPointerDown={move}>
-          <Show when={dev()}>{d => <DeviceIcon d={d()} size={18} />}</Show>
-          <span class="title ell">{title()}</span>
+          <span class="title ell">{label().title}</span>
+          <span class="sub ell">{label().subtitle}</span>
           <div style={{ flex: 1 }} />
           <Show when={chanById(props.id)}>{c => (
             <ChannelHeadStrip channel={c}
@@ -74,18 +82,20 @@ function PluginTab(props: { id: Id }) {
           )}</Show>
           <Show when={!chanById(props.id) && findFx(props.id)}>{ff => <MixControl fx={ff().f} />}</Show>
           <button class="iconbtn" title={t('b.cw.pluginTip')} aria-label={t('b.cw.pluginTip')} onClick={() => void flipToPlugin(props.id, () => {})}>
-            <Icon d={ICONS.vst} />
+            <HdGlyph d={HD_PLAY} />
           </button>
           <button class="iconbtn on" title={t('b.cw.pluginTip')} aria-label={t('b.cw.pluginTip')} aria-pressed="true" onClick={() => void flipToPlugin(props.id, () => {})}>
-            <Icon d={ICONS.gear} sw={1.7} />
+            <HdGlyph d={HD_GEAR} />
           </button>
           <button class="iconbtn dockbtn" title={t('b.dk.floatTip')} aria-label={t('b.dk.floatTip')} onClick={() => void be().pluginEditorDock(props.id, false)}>
-            <Icon d={FLOAT_ICON} size={13} />
+            <HdGlyph d={HD_DOCK} box={HD_DOCK_BOX} sw={1.5} />
           </button>
           <button class={['iconbtn', { on: tabPinned(props.id) }]} title={t('b.pe.pinTip')} aria-label={t('b.pe.pinTip')} aria-pressed={tabPinned(props.id) ? 'true' : 'false'} onClick={() => pinTab(props.id)}>
-            <Icon d={PIN_ICON} sw={1.5} />
+            <HdGlyph d={HD_PIN} />
           </button>
-          <button class="closebtn" title={t('b.pe.close')} aria-label={t('b.pe.close')} onClick={() => closeEditor(props.id)}>×</button>
+          <button class="closebtn" title={t('b.pe.close')} aria-label={t('b.pe.close')} onClick={() => closeEditor(props.id)}>
+            <HdGlyph d={HD_CROSS} sw={1.8} />
+          </button>
         </div>
         <PluginTabView id={props.id} />
       </div>
