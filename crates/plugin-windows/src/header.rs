@@ -69,8 +69,7 @@ pub enum Part {
     /// window is flipped to them).
     Settings,
     /// Docks the window inside the app's or floats it as its own OS-level window
-    /// (the icon's arrow points southwest docked, northwest undocked; lit while
-    /// undocked). Only where the backend can reparent it (X11 embedded windows).
+    /// (the icon is the same either way, lit while undocked). Only where the backend can reparent it (X11 embedded windows).
     Dock,
     /// Pins the window on top of the app's (a plugin the user tweaks while the
     /// arrangement plays stays in sight).
@@ -184,7 +183,7 @@ pub struct Header {
     /// windows — a window that floats either way gains nothing from it).
     pub dockable: bool,
     /// Whether the window lives inside the app's (`true`) or as its own OS-level
-    /// window (`false`): the dock button's arrow and lit state.
+    /// window (`false`): the dock button's lit state.
     pub docked: bool,
     /// The window's tag: the keyboard button is lit while [`crate::keys::keys_to_plugin`].
     pub tag: u64,
@@ -541,10 +540,10 @@ fn pin(c: &mut Canvas, cx: f32, cy: f32, s: f32, color: u32) {
     });
 }
 
-/// A window's frame outline with a diagonal arrow: the dock button's glyph. The
-/// arrow points southwest (`docked` — into the app's window) or northwest
-/// (undocked — out on its own).
-fn dock(c: &mut Canvas, cx: f32, cy: f32, s: f32, docked: bool, color: u32) {
+/// A window's frame outline with an arrow inside it pointing to its top right
+/// corner: the dock button's glyph, the same docked or floating (its color tells
+/// which).
+fn dock(c: &mut Canvas, cx: f32, cy: f32, s: f32, color: u32) {
     let (hw, hh, th) = (5.6 * s, 4.4 * s, 0.9 * s);
     let r = (hw + 1.0).ceil() as i32 + 1;
     c.shape(cx as i32 - r, cy as i32 - r, cx as i32 + r + 1, cy as i32 + r + 1, color, |x, y| {
@@ -556,12 +555,13 @@ fn dock(c: &mut Canvas, cx: f32, cy: f32, s: f32, docked: bool, color: u32) {
         if dx.abs() >= hw - th || dy.abs() >= hh - th {
             return true;
         }
-        // the arrow inside it, mirrored vertically for northwest
-        let (ax, ay) = (dx, if docked { dy } else { -dy });
-        // the shaft: the anti-diagonal from the centre toward the corner
-        let shaft = (ax + ay).abs() <= 0.65 * s && ax >= -3.0 * s && ax <= -0.4 * s;
-        // the head: an L at the arrow's tip (its corner is the pointing corner)
-        let head = (ax + 3.0 * s).abs() <= 0.55 * s && ay >= 0.9 * s || (ay - 3.0 * s).abs() <= 0.55 * s && ax <= -0.9 * s;
+        // the arrow, clear of the frame: its tip at (`tip`, -`tip`), its tail opposite
+        let (tip, half) = (2.2 * s, 0.5 * s);
+        // the shaft: the diagonal from the bottom left up to the tip
+        let shaft = (dx + dy).abs() <= 0.65 * s && dx.abs() <= tip;
+        // the head: an L whose corner is the tip
+        let head = (dy + tip).abs() <= half && dx >= -0.8 * s && dx <= tip + half
+            || (dx - tip).abs() <= half && dy <= 0.8 * s && dy >= -tip - half;
         shaft || head
     });
 }
@@ -660,7 +660,7 @@ impl Header {
                 // lit while the window floats on its own (undocked)
                 Part::Dock => {
                     button_bg(canvas);
-                    dock(canvas, cx, mid, icon_s, self.docked, if self.docked { plain } else { ACCENT });
+                    dock(canvas, cx, mid, icon_s, if self.docked { plain } else { ACCENT });
                 }
                 // lit while the window is pinned on top of the app's
                 Part::Pin => {
