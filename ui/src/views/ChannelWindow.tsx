@@ -31,7 +31,7 @@ import { togglePlugin } from '../state/pluginWindows';
 import { canShowPlugin, flipToPlugin } from '../state/pluginHeader';
 import { WindowBoundary } from '../ui/PanelBoundary';
 import { createSignal } from '../lib/reactive';
-import { FunctionsPage, funcActive, funcRange } from './ChannelFunc';
+import { FunctionsPage, funcActive, funcOf, funcRange } from './ChannelFunc';
 import { ChannelFrame } from './ChannelFrame';
 import { ICONS } from '../ui/icons';
 import { prefs, setPref } from '../state/prefs';
@@ -252,4 +252,13 @@ export function ChannelRootKnob(props: { channel: Channel; head?: boolean; size?
   const lo = 24, hi = 96;
   return <ChannelKnob channel={props.channel} size={props.size ?? (props.head ? 'hd' : undefined)} lab={props.head ? 'b.cw.rootHd' : 'b.cw.root'} undoLab="b.cw.rootCh" position={() => (props.channel.root - lo) / (hi - lo)}
     text={() => noteName(props.channel.root)} patch={t => ({ root: Math.round(lo + clamp(t, 0, 1) * (hi - lo)) })} def={(60 - lo) / (hi - lo)} />;
+}
+
+/** The channel's transpose — the pitch knob a plugin window's native header carries. */
+export function ChannelTransposeKnob(props: { channel: Channel; head?: boolean }) {
+  const SEMIS = 48;
+  const tr = () => funcOf(props.channel).transpose;
+  const text = () => (tr() === 0 ? '0' : (tr() > 0 ? '+' : '−') + Math.abs(tr()));
+  return <ChannelKnob channel={props.channel} size={props.head ? 'hd' : undefined} lab="b.fn.transpose" undoLab="b.fn.transpose" position={() => (tr() + SEMIS) / (2 * SEMIS)}
+    text={text} patch={t => ({ func: { ...funcOf(props.channel), transpose: Math.round(clamp(t, 0, 1) * 2 * SEMIS - SEMIS) } })} def={0.5} zero={0.5} />;
 }

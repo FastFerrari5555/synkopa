@@ -204,7 +204,7 @@ export function FxWindow(props: { pw: PlugWin; z: number }) {
 
 /** Dry/wet of the effect (fx.mix), automatable. */
 const OWN_MIX = new Set<string>(['reverb', 'delay', 'sat', 'fet', 'half', 'warp', 'pump', 'chorus', 'phaser', 'stereo', 'analyzer', 'multiband', 'master', 'chords', 'vocoder']);
-function MixControl(props: { fx: Fx }) {
+export function MixControl(props: { fx: Fx }) {
   const target = () => ({ kind: 'mix' as const, fxId: props.fx.id });
   const val = () => autoDisplay(target()) ?? props.fx.mix ?? 1;
   let g: Tweak | null = null;

@@ -955,6 +955,7 @@ export const de: Record<keyof typeof en, string> = {
   "b.pe.rollNone": "Piano roll — wählen Sie einen melodischen Kanal (Bass, Sampler)",
   "b.pe.close": "Schließen (Esc)",
   "b.pe.resize": "Größe ändern",
+  "b.pe.pinTip": "Immer im Vordergrund halten",
   "b.rk.selLabel": "{name} auswählen",
   "b.rk.selTitle": "Diesen Kanal auswählen (den die Computertastatur, MIDI und die Piano roll spielen), ohne ihn zu öffnen. Umschalt+Klick: ein Bereich, Strg+Klick: einen hinzufügen oder entfernen",
   "b.pe.resizeW": "Größe ändern (die Breite rastet auf ganze Schläge ein; die Höhe folgt den Kanälen — schalten Sie „Automatische Höhe“ im Titelleistenmenü aus, um sie von Hand festzulegen)",

@@ -272,6 +272,23 @@ describe('the gear flips between the plugin window and the settings window', () 
     expect(ph.tabRect(c.id)).toBeUndefined();
   });
 
+  it('a pinned settings panel rides above the floating panels; unflip drops the pin', async () => {
+    ph.startHeaderSync();
+    const c = await pluginChannel();
+    await ph.flipToSettings(c.id, openSettings);
+    const z = ph.tabRect(c.id)!.z;
+    ph.pinTab(c.id);
+    expect(ph.tabPinned(c.id)).toBe(true);
+    expect(ph.tabZ(c.id)).toBeGreaterThan(z);
+    ph.pinTab(c.id);
+    expect(ph.tabPinned(c.id)).toBe(false);
+    expect(ph.tabZ(c.id)).toBe(z);
+    ph.pinTab(c.id);
+    ph.onPluginView({ id: c.id });
+    await vi.waitFor(() => expect(mock.editorIsFlipped(c.id)).toBe(false));
+    expect(ph.tabPinned(c.id)).toBe(false);
+  });
+
   it('closing the plugin window while tab-flipped drops the settings panel', async () => {
     ph.startHeaderSync();
     const c = await pluginChannel();

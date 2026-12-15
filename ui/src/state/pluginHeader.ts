@@ -25,7 +25,7 @@ import { closeMenu, say, setU, U } from './ui';
 import { fxName, fxOp } from './actions';
 
 /** The mixer box of a plugin channel: the same choice as its window's header box. */
-function chanChoice(c: Channel): InsertChoice {
+export function chanChoice(c: Channel): InsertChoice {
   return {
     value: c.insert ?? null,
     nullLabel: t('b.cw.likeClipTrack'),
@@ -266,7 +266,19 @@ const clearOs = (id: Id) => setOsTabs(s => { if (!s.has(id)) return s; const n =
 export const isFlipped = (id: Id) => flipped().has(id);
 /** Where each tab-flipped window's settings panel docks ({x, y, w, h} in DOM pixels; `z` its order). */
 const [tabRects, setTabRects] = createSignal<Record<string, { x: number; y: number; w: number; h: number; z: number }>>({});
-const clearTab = (id: Id) => setTabRects(m => { if (!(id in m)) return m; const n = { ...m }; delete n[id]; return n; });
+const clearTab = (id: Id) => {
+  setTabPins(s => { if (!s.has(id)) return s; const n = new Set(s); n.delete(id); return n; });
+  setTabRects(m => { if (!(id in m)) return m; const n = { ...m }; delete n[id]; return n; });
+};
+/** Settings windows pinned on top of the other floating panels — the DOM answer
+ * to the header's pin (which keeps the frame above its siblings). */
+const [tabPins, setTabPins] = createSignal<ReadonlySet<Id>>(new Set());
+export const tabPinned = (id: Id) => tabPins().has(id);
+export function pinTab(id: Id) {
+  setTabPins(s => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+}
+/** The panel's z-index: a pinned one rides over `outerZ`'s band (its maximum is 48). */
+export const tabZ = (id: Id) => (tabPins().has(id) ? 49 : tabRects()[id]?.z ?? 0);
 /** The docked settings panel's rect for the tab-flipped plugin window of `id` (none while on the plugin view). */
 export const tabRect = (id: Id) => tabRects()[id];
 /** The ids whose plugin windows are tab-flipped (the settings panel renders for each). */

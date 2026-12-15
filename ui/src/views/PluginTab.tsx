@@ -13,7 +13,7 @@ import { findFx, insName } from '../state/store';
 import { prefs, setPref } from '../state/prefs';
 import { say } from '../state/ui';
 import { be } from '../api/backend';
-import { flipToPlugin, isFlipped, moveTab, tabFlippedIds, tabFront, tabMoved, tabRect } from '../state/pluginHeader';
+import { chanChoice, flipToPlugin, isFlipped, moveTab, pinTab, tabFlippedIds, tabFront, tabMoved, tabPinned, tabRect, tabZ } from '../state/pluginHeader';
 import { closeEditor } from '../state/pluginWindows';
 import { osTabHosts } from '../state/plugTab';
 import { Portal, registerDelegatedRoot, unregisterDelegatedRoot } from '@solidjs/web';
@@ -21,14 +21,18 @@ import { captureOn, onCleanup } from '../lib/reactive';
 import { moveWindow } from '../ui/drag';
 import { Icon, ICONS } from '../ui/icons';
 import { FLOAT_ICON } from '../state/docking';
+import { InsertPicker } from '../ui/InsertPicker';
 import { PianoKeys } from '../ui/PianoKeys';
 import { PanelBoundary } from '../ui/PanelBoundary';
-import { PluginBody } from './FxWindow';
+import { MixControl, PluginBody } from './FxWindow';
 import { channelDevice, DeviceIcon, fxDevice } from '../ui/deviceIcons';
 import { FunctionsPage, funcActive, funcRange } from './ChannelFunc';
-import { chPage, setChPage } from './ChannelWindow';
+import { ChannelHeadStrip, ChannelTransposeKnob, chPage, setChPage } from './ChannelWindow';
 import * as A from '../state/actions';
 import { PLUGIN_FORMAT_LABEL, type Channel, type Id, type PluginRef } from '../api/types';
+
+/** The header's pin (a pushpin, like the native one draws). */
+const PIN_ICON = 'M9.5 3h5 M12 3.5V9 M8.5 9.5L6 14h12l-2.5-4.5 M12 14v7';
 
 /** One settings panel per tab-flipped plugin window: a DOM panel docked in the app's
  * window when the plugin window is docked, or the same component portaled into a bare
@@ -55,16 +59,31 @@ function PluginTab(props: { id: Id }) {
     <Show when={r() && isFlipped(props.id)}>
       <div class="win plugtab" data-plugtab={props.id}
         ref={captureOn('pointerdown', () => tabFront(props.id))}
-        style={{ left: r()!.x + 'px', top: r()!.y + 'px', width: r()!.w + 'px', height: r()!.h + 'px', 'z-index': r()!.z }}>
-        <div class="winhd" onPointerDown={move}>
-          <Show when={dev()}>{d => <DeviceIcon d={d()} size={16} />}</Show>
+        style={{ left: r()!.x + 'px', top: r()!.y + 'px', width: r()!.w + 'px', height: r()!.h + 'px', 'z-index': tabZ(props.id) }}>
+        {/* the bar the plugin window's own header carries: icon and title, the channel's
+            strip, then its buttons in its order — the undocked window's stand-in header
+            draws the same layout natively, so docked and floating flips look alike */}
+        <div class="winhd plughd" onPointerDown={move}>
+          <Show when={dev()}>{d => <DeviceIcon d={d()} size={18} />}</Show>
           <span class="title ell">{title()}</span>
           <div style={{ flex: 1 }} />
+          <Show when={chanById(props.id)}>{c => (
+            <ChannelHeadStrip channel={c}
+              pitch={<ChannelTransposeKnob channel={c()} head />}
+              insert={<InsertPicker {...chanChoice(c())} title={t('b.cw.mixerTip')} />} />
+          )}</Show>
+          <Show when={!chanById(props.id) && findFx(props.id)}>{ff => <MixControl fx={ff().f} />}</Show>
           <button class="iconbtn" title={t('b.cw.pluginTip')} aria-label={t('b.cw.pluginTip')} onClick={() => void flipToPlugin(props.id, () => {})}>
             <Icon d={ICONS.vst} />
           </button>
+          <button class="iconbtn on" title={t('b.cw.pluginTip')} aria-label={t('b.cw.pluginTip')} aria-pressed="true" onClick={() => void flipToPlugin(props.id, () => {})}>
+            <Icon d={ICONS.gear} sw={1.7} />
+          </button>
           <button class="iconbtn dockbtn" title={t('b.dk.floatTip')} aria-label={t('b.dk.floatTip')} onClick={() => void be().pluginEditorDock(props.id, false)}>
             <Icon d={FLOAT_ICON} size={13} />
+          </button>
+          <button class={['iconbtn', { on: tabPinned(props.id) }]} title={t('b.pe.pinTip')} aria-label={t('b.pe.pinTip')} aria-pressed={tabPinned(props.id) ? 'true' : 'false'} onClick={() => pinTab(props.id)}>
+            <Icon d={PIN_ICON} sw={1.5} />
           </button>
           <button class="closebtn" title={t('b.pe.close')} aria-label={t('b.pe.close')} onClick={() => closeEditor(props.id)}>×</button>
         </div>
