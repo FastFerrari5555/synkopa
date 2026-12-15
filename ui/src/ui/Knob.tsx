@@ -94,7 +94,7 @@ export function Knob(p: KnobProps) {
     p.onWheel(clamp(p.t() + (d < 0 ? 1 : -1) * 0.02 * (e.shiftKey ? 0.2 : 1), 0, 1));
   };
   return (
-    <div class={['knob ' + (p.size ?? 'md'), { auto: !!p.automated?.(), ovr: !!p.overridden?.(), 'loc-pulse': !!p.locate?.() }]}
+    <div class={['knob ' + (p.size ?? 'md'), { auto: !!p.automated?.(), ovr: !!p.overridden?.(), 'loc-pulse': !!p.locate?.(), atzero: Math.abs(clamp(p.t(), 0, 1) - (p.zero ? p.zero() : 0)) <= 0.001 }]}
       title={p.size === 'hd' ? (p.title ?? t('d.ui.knob.tip')) : undefined}
       onPointerDown={e => { if (p.size === 'hd') down(e); }}
       onWheel={e => { if (p.size === 'hd') wheel(e); }}

@@ -29,19 +29,26 @@ import { ChannelHeadStrip, ChannelTransposeKnob, chPage, setChPage } from './Cha
 import * as A from '../state/actions';
 import { PLUGIN_FORMAT_LABEL, type Channel, type Id, type PluginRef } from '../api/types';
 
-/** The header's buttons, as the native plugin header draws them (`header.rs`): the
- * plugin view's play triangle, the settings cog, the dock arrow into a window, the
- * pushpin, the cross — filled shapes at 15 px in 38 px cells. */
-const HD_PLAY = 'M4.9 3.6 L4.9 20.4 L19.1 12 Z';
-const HD_GEAR = 'M12 2.7l1.5 2.2 2.6-.7 1.2 2.4 2.7.7-.7 2.6L21 12l-1.6 2.1.7 2.6-2.7.7-1.2 2.4-2.6-.7L12 21.3l-1.5-2.2-2.6.7-1.2-2.4-2.7-.7.7-2.6L3 12l1.6-2.1-.7-2.6 2.7-.7 1.2-2.4 2.6.7z M12 9.1a2.9 2.9 0 1 0 0 5.8 2.9 2.9 0 0 0 0-5.8z';
-const HD_DOCK = 'M11.4 11.4 L7.8 16.2 M7.8 13.4 V16.2 H10.6';
-const HD_DOCK_BOX = 'M4.4 5.9h15.2v12.3H4.4z';
-const HD_PIN = 'M12 5.4a3.5 3.5 0 1 0 .01 0z M9.1 11.2h5.8l-1.9 5h-2z M11.4 16.2h1.2v2.3h-1.2z';
-const HD_CROSS = 'M7.6 7.6 L16.4 16.4 M16.4 7.6 L7.6 16.4';
-const HdGlyph = (p: { d: string; box?: string; sw?: number }) => (
-  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={p.sw ?? 0} stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-    <path d={p.d} fill={p.sw ? 'none' : 'currentColor'} stroke={p.sw ? 'currentColor' : 'none'} />
-    {p.box ? <path d={p.box} fill="none" stroke="currentColor" stroke-width="1.3" /> : null}
+/** The header's buttons, drawn from the same numbers as the native plugin header
+ * (`header.rs`: `play`, `gear`, `dock`, `pin`, `cross` at its icon scale 1.15), in
+ * CSS px about the cell's centre — so a docked flip and a floating one show the
+ * same glyphs at the same size. */
+const HD_PLAY = 'M-5.52 -6.67L5.52 0L-5.52 6.67Z';
+const HD_GEAR = (() => {
+  const O = 7.59, B = 5.635, H = 2.3, w = 0.22 * 45;
+  const pt = (r: number, deg: number) => { const a = deg * Math.PI / 180; return (r * Math.cos(a)).toFixed(2) + ' ' + (r * Math.sin(a)).toFixed(2); };
+  let d = 'M' + pt(B, -w);
+  for (let i = 0; i < 8; i++) { const c = i * 45; d += `L${pt(O, c - w)}A${O} ${O} 0 0 1 ${pt(O, c + w)}L${pt(B, c + w)}A${B} ${B} 0 0 1 ${pt(B, c + 45 - w)}`; }
+  return d + `ZM${H} 0A${H} ${H} 0 1 0 ${-H} 0A${H} ${H} 0 1 0 ${H} 0Z`;
+})();
+const HD_DOCK = 'M-6.44 -5.06H6.44V5.06H-6.44ZM-5.405 -4.025V4.025H5.405V-4.025Z';
+const HD_DOCK_ARROW = 'M-0.46 -0.29V1.21L-3.45 4.03V2.7ZM-4.08 1.04H-2.82V4.03H-4.08ZM-5.41 2.82H-1.04V4.03H-5.41Z';
+const HD_PIN = 'M-2.11 -0.575A2.875 2.875 0 1 1 2.11 -0.575ZM-2.415 -0.575H2.415L0.805 3.565H-0.805ZM-0.483 3.565H0.483V5.29H-0.483Z';
+const HD_CROSS = 'M-5.69 -5.69H-4.47L5.69 4.47V5.69H4.47L-5.69 -4.47ZM5.69 -5.69H4.47L-5.69 4.47V5.69H-4.47L5.69 -4.47Z';
+const HdGlyph = (p: { d: string; over?: string }) => (
+  <svg width="20" height="20" viewBox="-10 -10 20 20" fill="currentColor" aria-hidden="true">
+    <path d={p.d} fill-rule="evenodd" />
+    {p.over ? <path d={p.over} /> : null}
   </svg>
 );
 
@@ -75,12 +82,14 @@ function PluginTab(props: { id: Id }) {
           <span class="title ell">{label().title}</span>
           <span class="sub ell">{label().subtitle}</span>
           <div style={{ flex: 1 }} />
-          <Show when={chanById(props.id)}>{c => (
-            <ChannelHeadStrip channel={c}
-              pitch={<ChannelTransposeKnob channel={c()} head />}
-              insert={<InsertPicker {...chanChoice(c())} title={t('b.cw.mixerTip')} />} />
-          )}</Show>
-          <Show when={!chanById(props.id) && findFx(props.id)}>{ff => <MixControl fx={ff().f} />}</Show>
+          <div class="winstrip">
+            <Show when={chanById(props.id)}>{c => (
+              <ChannelHeadStrip channel={c}
+                pitch={<ChannelTransposeKnob channel={c()} head />}
+                insert={<InsertPicker {...chanChoice(c())} title={t('b.cw.mixerTip')} />} />
+            )}</Show>
+            <Show when={!chanById(props.id) && findFx(props.id)}>{ff => <MixControl fx={ff().f} />}</Show>
+          </div>
           <button class="iconbtn" title={t('b.cw.pluginTip')} aria-label={t('b.cw.pluginTip')} onClick={() => void flipToPlugin(props.id, () => {})}>
             <HdGlyph d={HD_PLAY} />
           </button>
@@ -88,13 +97,13 @@ function PluginTab(props: { id: Id }) {
             <HdGlyph d={HD_GEAR} />
           </button>
           <button class="iconbtn dockbtn" title={t('b.dk.floatTip')} aria-label={t('b.dk.floatTip')} onClick={() => void be().pluginEditorDock(props.id, false)}>
-            <HdGlyph d={HD_DOCK} box={HD_DOCK_BOX} sw={1.5} />
+            <HdGlyph d={HD_DOCK} over={HD_DOCK_ARROW} />
           </button>
           <button class={['iconbtn', { on: tabPinned(props.id) }]} title={t('b.pe.pinTip')} aria-label={t('b.pe.pinTip')} aria-pressed={tabPinned(props.id) ? 'true' : 'false'} onClick={() => pinTab(props.id)}>
             <HdGlyph d={HD_PIN} />
           </button>
           <button class="closebtn" title={t('b.pe.close')} aria-label={t('b.pe.close')} onClick={() => closeEditor(props.id)}>
-            <HdGlyph d={HD_CROSS} sw={1.8} />
+            <HdGlyph d={HD_CROSS} />
           </button>
         </div>
         <PluginTabView id={props.id} />

@@ -757,15 +757,34 @@ select option { background: var(--bg4); color: var(--fg); }
 /* the settings panel docked under a tab-flipped plugin window's native header:
    square edges so it reads as the same window's body, not a second window */
 .plugtab { border-radius: 0; border-top: 0; }
-/* its title bar is the plugin window's own header — the same colors header.rs
-   paints (its constants, which predate the tokens drifting, not the tokens) */
-.win.plugtab > .winhd.plughd { height: 42px; gap: 2px; padding: 0 4px 0 12px; background: #171b21; border-bottom-color: #0a0c0f; }
-.plugtab .winhd.plughd .title { font-size: 13px; color: #d5dae2; }
-.plugtab .winhd.plughd .sub { margin-left: 6px; font-size: 13px; color: #7d8592; }
-.plugtab .winhd.plughd .iconbtn, .plugtab .winhd.plughd .closebtn { width: 38px; height: 42px; border-radius: 0; color: #9aa2ad; }
+/* its title bar is the plugin window's own header: header.rs's constants (its
+   colors, which the tokens have since drifted from, its Geist Medium text and
+   its cell sizes), so a docked flip and a floating one show the same bar */
+.win.plugtab > .winhd.plughd { box-sizing: border-box; height: 42px; gap: 0; padding: 0 0 0 12px; background: #171b21; border-bottom: 1px solid #0a0c0f; }
+.plugtab .winhd.plughd .title { font: 500 13px var(--sans); color: #d5dae2; }
+.plugtab .winhd.plughd .sub { margin-left: 8px; font: 500 13px var(--sans); color: #7d8592; }
+.plugtab .winhd.plughd .winstrip { margin: 0 12px; }
+.plugtab .winhd.plughd .iconbtn, .plugtab .winhd.plughd .closebtn { width: 38px; height: 41px; border-radius: 0; color: #9aa2ad; display: grid; place-items: center; }
 .plugtab .winhd.plughd .iconbtn:hover, .plugtab .winhd.plughd .closebtn:hover { background: #252b34; color: #f2f4f7; }
-.plugtab .winhd.plughd .iconbtn.on { color: #4f8ef7; }
+.plugtab .winhd.plughd .iconbtn.on { background: transparent; color: #4f8ef7; }
+.plugtab .winhd.plughd .iconbtn.on:hover { background: #252b34; }
+.plugtab .winhd.plughd .iconbtn:active { background: #4f8ef7; color: #f2f4f7; }
 .plugtab .winhd.plughd .closebtn:hover { background: #e05263; }
+.plugtab .winhd.plughd .rkled { width: 20px; height: 28px; margin: 0; border-radius: 4px; }
+.plugtab .winhd.plughd .rkled:hover { background: #252b34; }
+.plugtab .winhd.plughd .rkled > span { width: 8px; height: 16px; border-radius: 2px; background: #2f343d; box-shadow: none; }
+.plugtab .winhd.plughd .rkled.on > span { background: #4ec08a; box-shadow: 0 0 0 2px #24493a; }
+.plugtab .winhd.plughd .knob.hd { box-sizing: border-box; min-width: 88px; height: 32px; padding: 4.5px 2px 0 4px; grid-template-rows: 11.5px 13px; row-gap: 0; align-content: start; --knob-track: #3c4452; --knob-ptr: #f4f6f9; --knob-ptr-len: 8px; }
+.plugtab .winhd.plughd .knob.hd:hover { background: #252b34; }
+.plugtab .winhd.plughd .knob.hd .dial { transform: translateY(-.75px); }
+.plugtab .winhd.plughd .knob.hd .ptr { left: 12.85px !important; top: 4.5px !important; width: 2.3px; border-radius: 0; transform-origin: 1.15px 9.5px !important; }
+/* no value arc at the knob's zero (a round cap alone would leave a dot) */
+.plugtab .winhd.plughd .knob.hd.atzero svg circle + circle { display: none; }
+.plugtab .winhd.plughd .knob.hd .lab { font: 500 10px/12px var(--sans); letter-spacing: 0; color: #7d8592; }
+.plugtab .winhd.plughd .knob.hd .val { width: auto !important; min-width: 0; font: 500 11.5px/13px var(--sans); color: #f2f4f7; }
+.plugtab .winhd.plughd .cins.hd { min-width: 34px; height: 26px; padding: 0 4px; border-color: #2a303b; border-radius: 3px; background: #111318; color: #8fb6ff; font: 500 12px var(--sans); }
+.plugtab .winhd.plughd .cins.hd.auto { color: #7d8592; }
+.plugtab .winhd.plughd .cins.hd:hover { border-color: #4a5362; color: #f2f4f7; }
 .plugtab .tabpanel { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .plugtab .tabtools { flex: none; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 8px 0 10px; background: var(--bg5); border-bottom: 1px solid var(--sep); }
 .plugtab .tabtools .seg { flex: none; }
